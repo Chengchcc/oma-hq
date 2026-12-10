@@ -22,6 +22,14 @@ const OUT = join(ROOT, "_site");
 const REPO_BLOB = "https://github.com/Chengchcc/oma-hq/blob/master";
 const SITE_ORIGIN = "https://chengchcc.github.io/oma-hq";
 
+/** Google Tag Manager for every generated page; site/index.html carries the same block. */
+const GTM_SNIPPET = `<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MK6K87W9"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+    </script>`;
+
 function wrapTables(html: string): string {
   return html.replace(
     /<table\b[^>]*>[\s\S]*?<\/table>/gi,
@@ -670,6 +678,7 @@ function compileDoc(doc: DocSpec): { html: string; searchEntry: SearchEntry } {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    ${GTM_SNIPPET}
     <title>${escapeHtml(title)} — OmaHQ Docs</title>
     <meta name="description" content="${escapeHtml(description)}" />
     <meta name="theme-color" content="#101214" />
@@ -1171,6 +1180,7 @@ function renderBlogIndex(posts: readonly BlogPost[], lang: "en" | "zh"): string 
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    ${GTM_SNIPPET}
     <title>${escapeHtml(title)}</title>
     <meta name="description" content="${escapeHtml(description)}" />
     <meta property="og:title" content="${escapeHtml(title)}" />
@@ -1292,6 +1302,7 @@ function compileBlogPost(post: BlogPost, allPosts: readonly BlogPost[]): string 
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    ${GTM_SNIPPET}
     <title>${escapeHtml(post.title)} — OmaHQ Blog</title>
     <meta name="description" content="${escapeHtml(post.description)}" />
     <meta property="og:title" content="${escapeHtml(post.title)}" />
