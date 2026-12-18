@@ -519,9 +519,11 @@ export function agentRunRoutes(input: {
             // owner stay visible (they predate the routing).
             `SELECT pa.action_id, pa.run_id, pa.kind, pa.payload, pa.created_at, pa.seen_at,
                   pa.owner, pa.answered_by, pa.evidence,
-                  ar.conversation_id, ar.agent_id, ar.status AS run_status
+                  ar.conversation_id, ar.agent_id, ar.status AS run_status,
+                  c.origin AS conversation_origin, c.parent_conversation_id AS conversation_parent_id
              FROM pending_action pa
              JOIN agent_run ar ON ar.run_id = pa.run_id
+             LEFT JOIN conversation c ON c.conversation_id = ar.conversation_id
             WHERE pa.status = 'pending'
               AND (pa.owner IS NULL OR pa.owner = 'user')
               AND ar.status IN ('running', 'waiting', 'commit_failed')
@@ -541,6 +543,8 @@ export function agentRunRoutes(input: {
           conversation_id: string;
           agent_id: string;
           run_status: string;
+          conversation_origin: string | null;
+          conversation_parent_id: string | null;
         }>;
         const waitingAgent = db
           .query(
@@ -666,6 +670,8 @@ export function agentRunRoutes(input: {
             conversationId: r.conversation_id,
             agentId: r.agent_id,
             runStatus: r.run_status,
+            origin: r.conversation_origin,
+            parentConversationId: r.conversation_parent_id,
             kind: r.kind,
             payload: JSON.parse(r.payload) as Record<string, unknown>,
             createdAt: r.created_at,

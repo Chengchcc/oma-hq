@@ -1,5 +1,6 @@
 import type { ChatState } from "@microsoft/agent-host-protocol";
 import { z } from "zod";
+import type { ConversationNotifyMode } from "./attention-policy.js";
 import type { LarkProposalItem } from "./run-card/proposal-card.js";
 
 /**
@@ -8,8 +9,9 @@ import type { LarkProposalItem } from "./run-card/proposal-card.js";
  * Replaces per-conversation streaming-frame proposal polling with ONE global
  * `GET /api/attention` poll (plus a zero-I/O tool-completion fast-path):
  * 1. Pending human approvals / asks (`awaitingYou`) on unbound conversations
- *    owned by this agent (or `workflow:*` worker children for the front desk)
- *    immediately open an interactive Approval/Ask card in the default P2P DM.
+ *    owned by this agent (or `origin === "workflow"` worker children for the
+ *    front desk) immediately open an interactive Approval/Ask card in the
+ *    default P2P DM.
  * 2. Pending configuration proposals (`pendingProposals`) route to the bound
  *    Lark chat if bound, or fall back to the default P2P DM when unbound;
  *    resolved proposals (`recentProposalDecisions`) update open Lark cards
@@ -20,7 +22,7 @@ import type { LarkProposalItem } from "./run-card/proposal-card.js";
  */
 
 const MAX_EPHEMERAL_P2P_CONVS = 10;
-const CONVERSATION_FETCH_LIMIT = 50;
+const CONVERSATION_FETCH_LIMIT = 200;
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_SEEN_PROPOSAL_TOOL_CALLS = 500;
 
@@ -57,6 +59,8 @@ const AttentionResponseSchema = z.object({
         conversationId: z.string(),
         agentId: z.string(),
         runStatus: z.string().optional(),
+        origin: z.string().nullable().optional(),
+        parentConversationId: z.string().nullable().optional(),
       }),
     )
     .optional(),
@@ -70,6 +74,8 @@ const ConversationListSchema = z.array(
     agentId: z.string().nullable().optional(),
     parentConversationId: z.string().nullable().optional(),
     origin: z.string().nullable().optional(),
+    createdAt: z.number().optional(),
+    lastActivityAt: z.number().nullable().optional(),
   }),
 );
 
@@ -99,14 +105,18 @@ export interface P2pFallbackDeps {
   readonly backendUrl: string;
   readonly backendAuthToken: string | null;
   readonly selfAgentId: string;
-  /** Front-desk bot also catches unbound `workflow:*` worker approvals so
-   *  workflow child sessions never stall silently without a Lark bot. */
+  /** Front-desk bot also catches unbound `origin: "workflow"` (and legacy
+   *  `workflow:*`) worker approvals so workflow child sessions never stall
+   *  silently without a Lark bot. */
   readonly isFrontDesk: boolean;
   readonly getDefaultP2pChatId: () => string | null;
   /** True when the conversation already has a durable group/p2p binding. */
   readonly isConversationBound: (conversationId: string) => boolean;
   /** Resolve the bound Lark chat id for a conversation (null if unbound). */
   readonly getBoundChatId?: (conversationId: string) => string | null;
+  /** Session-level attention mode; `off` (written by `/unbind`) excludes the
+   *  conversation from every P2P fallback surface. */
+  readonly getConversationNotifyMode?: (conversationId: string) => ConversationNotifyMode;
   /** True when a run card is already active or persisted for `runId`. */
   readonly hasRunCard: (runId: string) => boolean;
   readonly ensureP2pWatcher: (conversationId: string, p2pChatId: string) => void;
@@ -127,6 +137,29 @@ export interface P2pFallbackSyncResult {
   readonly unboundWatchersEnsured: number;
   readonly proposalsSent: number;
   readonly proposalsUpdated: number;
+  /** Ephemeral watcher conversations desired by this sync (awaitingYou +
+   *  recent unbound Web top-10). The caller closes every ephemeral watcher
+   *  outside this set. */
+  readonly ephemeralConversationIds: readonly string[];
+  /** False when a fetch failed or a payload shape mismatched, so the desired
+   *  set is partial and must not be used to reclaim watchers. */
+  readonly ephemeralDesiredComplete: boolean;
+}
+
+/** Close ephemeral watchers whose conversation is no longer in `desired`.
+ *  Returns how many were closed; durable watchers are never passed here. */
+export function closeStaleEphemeralWatchers(
+  activeEphemeralIds: Iterable<string>,
+  desiredConversationIds: ReadonlySet<string>,
+  closeWatcher: (conversationId: string) => void,
+): number {
+  let closed = 0;
+  for (const conversationId of [...activeEphemeralIds]) {
+    if (desiredConversationIds.has(conversationId)) continue;
+    closeWatcher(conversationId);
+    closed += 1;
+  }
+  return closed;
 }
 
 function resolveProposalTargetChat(
@@ -134,6 +167,12 @@ function resolveProposalTargetChat(
   deps: P2pFallbackDeps,
   p2pChatId: string | null,
 ): string | null {
+  if (
+    proposal.conversationId &&
+    deps.getConversationNotifyMode?.(proposal.conversationId) === "off"
+  ) {
+    return null;
+  }
   if (proposal.conversationId) {
     const boundChat = deps.getBoundChatId?.(proposal.conversationId) ?? null;
     if (boundChat) return boundChat;
@@ -156,6 +195,8 @@ export async function syncUnboundConversationsToP2p(
       unboundWatchersEnsured: 0,
       proposalsSent: 0,
       proposalsUpdated: 0,
+      ephemeralConversationIds: [],
+      ephemeralDesiredComplete: true,
     };
   }
 
@@ -167,6 +208,13 @@ export async function syncUnboundConversationsToP2p(
   let unboundWatchersEnsured = 0;
   let proposalsSent = 0;
   let proposalsUpdated = 0;
+  let ephemeralDesiredComplete = true;
+  const desiredEphemeral = new Set<string>();
+  const ensureEphemeral = (conversationId: string, chatId: string) => {
+    deps.ensureP2pWatcher(conversationId, chatId);
+    desiredEphemeral.add(conversationId);
+    unboundWatchersEnsured += 1;
+  };
 
   // 1. Unified global attention pass: unbound approvals/asks + proposals (bound & unbound)
   try {
@@ -177,18 +225,20 @@ export async function syncUnboundConversationsToP2p(
     if (res.ok) {
       const parsed = AttentionResponseSchema.safeParse(await res.json().catch(() => null));
       if (!parsed.success) {
+        if (p2pChatId) ephemeralDesiredComplete = false;
         deps.log?.(`[lark-bot] p2p attention payload shape mismatch: ${parsed.error.message}`);
       } else {
         if (p2pChatId) {
           for (const item of parsed.data.awaitingYou ?? []) {
             if (deps.isConversationBound(item.conversationId)) continue;
+            if (deps.getConversationNotifyMode?.(item.conversationId) === "off") continue;
             const ownedBySelf = item.agentId === deps.selfAgentId;
-            const workflowChildForFrontDesk =
-              deps.isFrontDesk && item.conversationId.startsWith("workflow:");
+            const isWorkflowChild =
+              item.origin === "workflow" || item.conversationId.startsWith("workflow:");
+            const workflowChildForFrontDesk = deps.isFrontDesk && isWorkflowChild;
             if (!ownedBySelf && !workflowChildForFrontDesk) continue;
 
-            deps.ensureP2pWatcher(item.conversationId, p2pChatId);
-            unboundWatchersEnsured += 1;
+            ensureEphemeral(item.conversationId, p2pChatId);
             if (!deps.hasRunCard(item.runId)) {
               deps.startRunCard(item.runId, item.conversationId, p2pChatId);
               attentionCardsStarted += 1;
@@ -214,8 +264,11 @@ export async function syncUnboundConversationsToP2p(
           }
         }
       }
+    } else if (p2pChatId) {
+      ephemeralDesiredComplete = false;
     }
   } catch (err) {
+    if (p2pChatId) ephemeralDesiredComplete = false;
     deps.log?.(
       `[lark-bot] p2p attention sync failed: ${err instanceof Error ? err.message : String(err)}`,
     );
@@ -236,29 +289,39 @@ export async function syncUnboundConversationsToP2p(
       if (res.ok) {
         const parsed = ConversationListSchema.safeParse(await res.json().catch(() => null));
         if (!parsed.success) {
+          ephemeralDesiredComplete = false;
           deps.log?.(
             `[lark-bot] p2p conversations payload shape mismatch: ${parsed.error.message}`,
           );
         } else {
-          let count = 0;
-          for (const conv of parsed.data) {
-            if (count >= MAX_EPHEMERAL_P2P_CONVS) break;
-            if (conv.parentConversationId) continue;
-            if (
-              conv.origin === "eval" ||
-              conv.origin === "workflow" ||
-              conv.conversationId.startsWith("workflow:")
-            ) {
-              continue;
-            }
-            if (deps.isConversationBound(conv.conversationId)) continue;
-            deps.ensureP2pWatcher(conv.conversationId, p2pChatId);
-            unboundWatchersEnsured += 1;
-            count += 1;
+          const activityAt = (conv: {
+            lastActivityAt?: number | null;
+            createdAt?: number;
+          }): number => conv.lastActivityAt ?? conv.createdAt ?? 0;
+          const candidates = parsed.data
+            .filter((conv) => {
+              if (conv.parentConversationId) return false;
+              if (
+                conv.origin === "eval" ||
+                conv.origin === "workflow" ||
+                conv.conversationId.startsWith("workflow:")
+              ) {
+                return false;
+              }
+              if (deps.isConversationBound(conv.conversationId)) return false;
+              if (deps.getConversationNotifyMode?.(conv.conversationId) === "off") return false;
+              return true;
+            })
+            .sort((a, b) => activityAt(b) - activityAt(a));
+          for (const conv of candidates.slice(0, MAX_EPHEMERAL_P2P_CONVS)) {
+            ensureEphemeral(conv.conversationId, p2pChatId);
           }
         }
+      } else {
+        ephemeralDesiredComplete = false;
       }
     } catch (err) {
+      ephemeralDesiredComplete = false;
       deps.log?.(
         `[lark-bot] p2p unbound conversation sync failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -271,5 +334,7 @@ export async function syncUnboundConversationsToP2p(
     unboundWatchersEnsured,
     proposalsSent,
     proposalsUpdated,
+    ephemeralConversationIds: [...desiredEphemeral],
+    ephemeralDesiredComplete,
   };
 }

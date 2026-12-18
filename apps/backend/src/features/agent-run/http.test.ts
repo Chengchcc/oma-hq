@@ -425,6 +425,39 @@ describe("agent-run routes over seeded runs", () => {
     expect(third.waitingAgent.find((a) => a.actionId === actionId)?.runId).toBe(seeded.runId);
   });
 
+  test("ADR 0061 attention: awaitingYou carries conversation origin and parentConversationId", async () => {
+    const parent = await seedRun("completed", false);
+    const child = await seedRun("completed", false, true);
+    db.query(
+      "UPDATE conversation SET origin = 'workflow', parent_conversation_id = ? WHERE conversation_id = ?",
+    ).run(parent.conversationId, child.conversationId);
+    const actionId = `${child.runId}:origin-check`;
+    await runPort.createPendingAction(child.runId, {
+      actionId,
+      kind: "approval",
+      payload: { callId: "o1", toolName: "bash" },
+    });
+
+    type AwaitingItem = {
+      actionId: string;
+      conversationId: string;
+      origin: string | null;
+      parentConversationId: string | null;
+    };
+    const body = (await (await api(harness, "GET", "/api/attention")).json()) as {
+      awaitingYou: AwaitingItem[];
+    };
+    const item = body.awaitingYou.find((a) => a.actionId === actionId);
+    expect(item).toMatchObject({
+      conversationId: child.conversationId,
+      origin: "workflow",
+      parentConversationId: parent.conversationId,
+    });
+
+    db.query("DELETE FROM pending_action WHERE action_id = ?").run(actionId);
+    await runPort.finalizeRun(child.runId, outcome("completed", false));
+  });
+
   test("ADR 0061 attention: an unseen terminal notice clears when the conversation is opened", async () => {
     const seeded = await seedRun("completed", false); // terminal
     await runPort.markResultNotified(seeded.runId);

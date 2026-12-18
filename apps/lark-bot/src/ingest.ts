@@ -751,6 +751,9 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
       }
       if (slashCmd.notifyMode) {
         setConversationNotifyMode(db, targetConvId, slashCmd.notifyMode);
+      } else if (getConversationNotifyMode(db, targetConvId) === "off") {
+        // `/unbind` mutes the session; an explicit `/bind` is the way back.
+        setConversationNotifyMode(db, targetConvId, "quiet");
       }
     })();
 
@@ -775,6 +778,43 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
         ? `会话 ${label} 已绑定当前飞书群，已同步到${scopeLabel}。${modeNote}`
         : `已绑定会话 ${label} 至${scopeLabel}（历史消息不重复刷屏）。${modeNote}`;
     await ctx.onCommandReply?.(event.chat_id, replyText, targetConvId);
+    return {
+      action: "consumed",
+      conversationId: targetConvId,
+      triggered: false,
+      triggeredRuns: [],
+    };
+  }
+  if (slashCmd?.kind === "unbind") {
+    if (inboundExists(db, event.event_id, event.message_id)) {
+      return { action: "skipped", triggered: false, triggeredRuns: [] };
+    }
+    reserveInbound(db, event.event_id, event.message_id, event.chat_id);
+    let targetConvId: string | null = null;
+    if (slashCmd.conversationId) {
+      const binding = getConversationBinding(db, slashCmd.conversationId);
+      if (binding && binding.larkChatId === event.chat_id) targetConvId = slashCmd.conversationId;
+    } else {
+      targetConvId = newestConversationForChat(db, event.chat_id);
+    }
+    if (!targetConvId) {
+      confirmInbound(db, event.event_id, null, null);
+      await ctx.onCommandReply?.(
+        event.chat_id,
+        slashCmd.conversationId
+          ? `当前对话未绑定会话 \`${slashCmd.conversationId}\`，无需解绑。`
+          : "当前没有已绑定的会话，无需解绑。",
+      );
+      return { action: "consumed", triggered: false, triggeredRuns: [] };
+    }
+    forgetConversationBinding(db, targetConvId);
+    setConversationNotifyMode(db, targetConvId, "off");
+    ctx.onForgetBinding?.(targetConvId);
+    confirmInbound(db, event.event_id, targetConvId, null);
+    await ctx.onCommandReply?.(
+      event.chat_id,
+      `已解绑会话 \`${targetConvId}\`，并关闭该会话的自动兜底推送。发送 /bind <会话ID> 可重新绑定并恢复通知。`,
+    );
     return {
       action: "consumed",
       conversationId: targetConvId,

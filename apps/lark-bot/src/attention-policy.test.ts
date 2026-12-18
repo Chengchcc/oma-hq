@@ -325,6 +325,10 @@ describe("attention-policy (P0 + P1)", () => {
 
     expect(shouldStartCrossSurfaceCard({ turn: webTurn, notifyMode: "quiet" })).toBe(false);
     expect(shouldStartCrossSurfaceCard({ turn: webTurn, notifyMode: "mirror" })).toBe(true);
+    expect(shouldStartCrossSurfaceCard({ turn: webTurn, notifyMode: "off" })).toBe(false);
+    expect(
+      shouldDeliverSettledTurn({ turn: webTurn, notifyMode: "off", originatedInLark: true }),
+    ).toBe(false);
 
     const sent: string[] = [];
     await deliverChatState(makeState([webTurn]), target, {
@@ -394,6 +398,8 @@ describe("attention-policy (P0 + P1)", () => {
     expect(getConversationNotifyMode(db, "conv-new")).toBe("mirror");
     setConversationNotifyMode(db, "conv-new", "quiet");
     expect(getConversationNotifyMode(db, "conv-new")).toBe("quiet");
+    setConversationNotifyMode(db, "conv-new", "off");
+    expect(getConversationNotifyMode(db, "conv-new")).toBe("off");
 
     expect(parseSlashCommand("/quiet")).toEqual({ kind: "notify_mode", mode: "quiet" });
     expect(parseSlashCommand("/mirror")).toEqual({ kind: "notify_mode", mode: "mirror" });

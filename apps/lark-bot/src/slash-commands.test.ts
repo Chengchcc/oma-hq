@@ -5,10 +5,12 @@ import { join } from "node:path";
 import {
   findConversationByTopicKey,
   getConversationBinding,
+  getConversationNotifyMode,
   newestConversationForChat,
   openBindings,
   putConversationBinding,
   rememberTopicKeys,
+  setConversationNotifyMode,
 } from "./bindings-sqlite.js";
 import type { LarkMessageEvent } from "./event-parser.js";
 import { ingest } from "./ingest.js";
@@ -129,6 +131,19 @@ describe("parseSlashCommand & stripLeadingMentions", () => {
       conversationId: "bad",
     });
     expect(parseSlashCommand("/bind ???")).toEqual({ kind: "bind", conversationId: null });
+  });
+
+  test("parses /unbind with or without a conversation id", () => {
+    expect(parseSlashCommand("/unbind")).toEqual({ kind: "unbind", conversationId: null });
+    expect(parseSlashCommand("/unbind conv_web_42")).toEqual({
+      kind: "unbind",
+      conversationId: "conv_web_42",
+    });
+    expect(parseSlashCommand("/unbind https://console.local:3001/chat/conv_web_42?x=1")).toEqual({
+      kind: "unbind",
+      conversationId: "conv_web_42",
+    });
+    expect(SLASH_HELP_TEXT).toContain("/unbind");
   });
 });
 
@@ -513,5 +528,59 @@ describe("ingest slash commands", () => {
     // Existing topic key omt_topic_b was overwritten to point at conv_move
     expect(findConversationByTopicKey(db, "oc_group_new", "omt_topic_b")).toBe("conv_move");
     expect(bindings).toEqual([{ convId: "conv_move", chatId: "oc_group_new", skip: true }]);
+  });
+
+  test("/unbind detaches the chat's latest session and mutes it; /bind clears the mute", async () => {
+    const db = makeDb();
+    putConversationBinding(db, {
+      conversationId: "conv_unbind",
+      larkChatId: "oc_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      topicRootMessageId: null,
+      createdAt: 1000,
+    });
+    setConversationNotifyMode(db, "conv_unbind", "mirror");
+    const forgotten: string[] = [];
+    const replies: string[] = [];
+    const ctx = {
+      db,
+      selfAgentId: "agent-slash",
+      selfAgentName: "TestBot",
+      botDisplayName: "TestBot",
+      backendUrl: "http://localhost",
+      backendAuthToken: null,
+      profile: "test",
+      onForgetBinding: (id: string) => forgotten.push(id),
+      onCommandReply: async (_chat: string, text: string) => {
+        replies.push(text);
+      },
+    };
+
+    mockFetch([AGENT_CFG]);
+    const unbindRes = await ingest(
+      dmEvent({ event_id: "e_unbind", message_id: "m_unbind", content: "/unbind" }),
+      ctx,
+    );
+
+    expect(unbindRes.action).toBe("consumed");
+    expect(unbindRes.conversationId).toBe("conv_unbind");
+    expect(forgotten).toEqual(["conv_unbind"]);
+    expect(getConversationBinding(db, "conv_unbind")).toBeNull();
+    expect(getConversationNotifyMode(db, "conv_unbind")).toBe("off");
+    expect(replies[0]).toContain("已解绑");
+
+    mockFetch([
+      AGENT_CFG,
+      { body: { conversationId: "conv_unbind", agentId: "agent-slash", title: "解绑测试" } },
+    ]);
+    const bindRes = await ingest(
+      dmEvent({ event_id: "e_rebind", message_id: "m_rebind", content: "/bind conv_unbind" }),
+      ctx,
+    );
+
+    expect(bindRes.action).toBe("consumed");
+    expect(getConversationBinding(db, "conv_unbind")?.larkChatId).toBe("oc_dm");
+    expect(getConversationNotifyMode(db, "conv_unbind")).toBe("quiet");
   });
 });

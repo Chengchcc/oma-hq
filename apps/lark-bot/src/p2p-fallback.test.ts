@@ -4,9 +4,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatState } from "@microsoft/agent-host-protocol";
-import { getDefaultP2pChatId, openBindings, putConversationBinding } from "./bindings-sqlite.js";
+import {
+  getDefaultP2pChatId,
+  getDefaultP2pChatIdForOwners,
+  openBindings,
+  putConversationBinding,
+  putMemberBinding,
+} from "./bindings-sqlite.js";
 import {
   type AttentionProposalItem,
+  closeStaleEphemeralWatchers,
   hasNewCompletedProposalTool,
   syncUnboundConversationsToP2p,
 } from "./p2p-fallback.js";
@@ -61,6 +68,39 @@ describe("p2p fallback for unbound Web and workflow conversations", () => {
     expect(getDefaultP2pChatId(db)).toBe("oc_p2p_new");
   });
 
+  test("getDefaultP2pChatIdForOwners ignores a newer p2p binding from a non-owner and returns null without owners", () => {
+    putConversationBinding(db, {
+      conversationId: "conv-owner",
+      larkChatId: "oc_owner_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      createdAt: 1_000,
+    });
+    putMemberBinding(db, "oc_owner_dm", "ou_owner", "human:lark:ou_owner");
+    putConversationBinding(db, {
+      conversationId: "conv-stranger",
+      larkChatId: "oc_stranger_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      createdAt: 2_000,
+    });
+    putMemberBinding(db, "oc_stranger_dm", "ou_stranger", "human:lark:ou_stranger");
+    // p2p conversation with no member_binding never qualifies.
+    putConversationBinding(db, {
+      conversationId: "conv-orphan",
+      larkChatId: "oc_orphan_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      createdAt: 3_000,
+    });
+
+    expect(getDefaultP2pChatId(db)).toBe("oc_orphan_dm");
+    expect(getDefaultP2pChatIdForOwners(db, ["ou_owner"])).toBe("oc_owner_dm");
+    expect(getDefaultP2pChatIdForOwners(db, ["ou_stranger"])).toBe("oc_stranger_dm");
+    expect(getDefaultP2pChatIdForOwners(db, [])).toBeNull();
+    expect(getDefaultP2pChatIdForOwners(db, ["*"])).toBeNull();
+  });
+
   test("returns no-op when agent has no bound P2P chat", async () => {
     let fetched = 0;
     const result = await syncUnboundConversationsToP2p({
@@ -85,6 +125,8 @@ describe("p2p fallback for unbound Web and workflow conversations", () => {
       unboundWatchersEnsured: 0,
       proposalsSent: 0,
       proposalsUpdated: 0,
+      ephemeralConversationIds: [],
+      ephemeralDesiredComplete: true,
     });
     expect(fetched).toBe(0);
   });
@@ -109,13 +151,24 @@ describe("p2p fallback for unbound Web and workflow conversations", () => {
               agentId: "default",
               runStatus: "waiting",
             },
-            // Unbound workflow:* worker approval -> caught by front desk
+            // Unbound legacy workflow:* worker approval -> caught by front desk
             {
               actionId: "act-2",
               runId: "run-wf-worker",
               kind: "approval",
               conversationId: "workflow:exec1:node1",
               agentId: "novel-continuity",
+              runStatus: "waiting",
+            },
+            // Unbound hash-ID workflow child (origin=workflow) -> caught by front desk
+            {
+              actionId: "act-2b",
+              runId: "run-wf-hash",
+              kind: "ask",
+              conversationId: "a1b2c3d4e5f6a1b2c3d4e5f6a1",
+              agentId: "novel-continuity",
+              origin: "workflow",
+              parentConversationId: "conv-host",
               runStatus: "waiting",
             },
             // Unbound non-workflow approval owned by another agent -> NOT ours
@@ -200,20 +253,30 @@ describe("p2p fallback for unbound Web and workflow conversations", () => {
 
     expect(result).toEqual({
       p2pChatId: "oc_p2p_default",
-      attentionCardsStarted: 2,
-      unboundWatchersEnsured: 4,
+      attentionCardsStarted: 3,
+      unboundWatchersEnsured: 5,
       proposalsSent: 0,
       proposalsUpdated: 0,
+      ephemeralConversationIds: [
+        "c2929a03fe7d3ebb98f7a6a9c5",
+        "workflow:exec1:node1",
+        "a1b2c3d4e5f6a1b2c3d4e5f6a1",
+        "conv-has-card",
+        "conv-web-1",
+      ],
+      ephemeralDesiredComplete: true,
     });
     expect(watched).toEqual([
       { cid: "c2929a03fe7d3ebb98f7a6a9c5", chatId: "oc_p2p_default" },
       { cid: "workflow:exec1:node1", chatId: "oc_p2p_default" },
+      { cid: "a1b2c3d4e5f6a1b2c3d4e5f6a1", chatId: "oc_p2p_default" },
       { cid: "conv-has-card", chatId: "oc_p2p_default" },
       { cid: "conv-web-1", chatId: "oc_p2p_default" },
     ]);
     expect(cards).toEqual([
       { rid: "run-ops-1", cid: "c2929a03fe7d3ebb98f7a6a9c5", chatId: "oc_p2p_default" },
       { rid: "run-wf-worker", cid: "workflow:exec1:node1", chatId: "oc_p2p_default" },
+      { rid: "run-wf-hash", cid: "a1b2c3d4e5f6a1b2c3d4e5f6a1", chatId: "oc_p2p_default" },
     ]);
   });
 
@@ -264,6 +327,107 @@ describe("p2p fallback for unbound Web and workflow conversations", () => {
     expect(watched).toHaveLength(10);
     expect(watched[0]).toBe("conv-web-0");
     expect(watched[9]).toBe("conv-web-9");
+  });
+
+  test("selects unbound sessions by lastActivityAt (fallback createdAt), skips off sessions, and closes watchers outside the desired set", async () => {
+    const watched: string[] = [];
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/attention")) {
+        return jsonResponse({
+          awaitingYou: [
+            {
+              actionId: "act-muted",
+              runId: "run-muted",
+              kind: "approval",
+              conversationId: "conv-muted",
+              agentId: "default",
+              runStatus: "waiting",
+            },
+          ],
+        });
+      }
+      return jsonResponse([
+        {
+          conversationId: "conv-old-created",
+          agentId: "default",
+          parentConversationId: null,
+          origin: "user",
+          createdAt: 9_000,
+          lastActivityAt: 1_000,
+        },
+        {
+          conversationId: "conv-active-old",
+          agentId: "default",
+          parentConversationId: null,
+          origin: "user",
+          createdAt: 100,
+          lastActivityAt: 8_000,
+        },
+        {
+          conversationId: "conv-created-only",
+          agentId: "default",
+          parentConversationId: null,
+          origin: "user",
+          createdAt: 5_000,
+          lastActivityAt: null,
+        },
+        {
+          conversationId: "conv-newest",
+          agentId: "default",
+          parentConversationId: null,
+          origin: "user",
+          createdAt: 100,
+          lastActivityAt: 9_500,
+        },
+        {
+          conversationId: "conv-muted",
+          agentId: "default",
+          parentConversationId: null,
+          origin: "user",
+          createdAt: 1,
+          lastActivityAt: 9_999,
+        },
+      ]);
+    }) as typeof fetch;
+
+    const result = await syncUnboundConversationsToP2p({
+      backendUrl: "http://127.0.0.1:4100",
+      backendAuthToken: null,
+      selfAgentId: "default",
+      isFrontDesk: true,
+      getDefaultP2pChatId: () => "oc_p2p_default",
+      getConversationNotifyMode: (cid) => (cid === "conv-muted" ? "off" : "quiet"),
+      isConversationBound: () => false,
+      hasRunCard: () => false,
+      ensureP2pWatcher: (cid) => watched.push(cid),
+      startRunCard: () => {},
+      fetchImpl: mockFetch,
+    });
+
+    expect(watched).toEqual([
+      "conv-newest",
+      "conv-active-old",
+      "conv-created-only",
+      "conv-old-created",
+    ]);
+    expect(result.ephemeralConversationIds).toEqual(watched);
+    expect(result.ephemeralDesiredComplete).toBe(true);
+    expect(result.attentionCardsStarted).toBe(0);
+
+    const activeEphemeral = new Set(["conv-newest", "conv-stale", "conv-muted"]);
+    const closed: string[] = [];
+    const closedCount = closeStaleEphemeralWatchers(
+      activeEphemeral,
+      new Set(result.ephemeralConversationIds),
+      (cid) => {
+        closed.push(cid);
+        activeEphemeral.delete(cid);
+      },
+    );
+    expect(closedCount).toBe(2);
+    expect(closed).toEqual(["conv-stale", "conv-muted"]);
+    expect(activeEphemeral.has("conv-newest")).toBe(true);
   });
 
   test("unified attention sync routes pendingProposals (bound group + unbound P2P) and reconciles recentProposalDecisions", async () => {
