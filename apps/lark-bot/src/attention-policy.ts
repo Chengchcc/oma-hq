@@ -12,7 +12,7 @@ import { z } from "zod";
  * - `mirror`: opt-in toggle (`/mirror`) that also mirrors Web user turns to
  *   Lark, while still suppressing internal worker relays and multi-part splits.
  */
-export type ConversationNotifyMode = "quiet" | "mirror";
+export type ConversationNotifyMode = "quiet" | "mirror" | "off";
 
 export const DEFAULT_NOTIFY_MODE: ConversationNotifyMode = "quiet";
 
@@ -89,6 +89,9 @@ export function shouldStartCrossSurfaceCard(input: {
   readonly turn: TurnLike;
   readonly notifyMode: ConversationNotifyMode;
 }): boolean {
+  // A muted session (`/unbind` writes `off`) produces no proactive cards.
+  if (input.notifyMode === "off") return false;
+
   // Human attention required (approval / ask): ALWAYS surface immediately.
   if (turnHasPendingInputRequest(input.turn)) return true;
 
@@ -109,6 +112,9 @@ export function shouldDeliverSettledTurn(input: {
   readonly notifyMode: ConversationNotifyMode;
   readonly originatedInLark: boolean;
 }): boolean {
+  // A muted session produces no delivery, even for final results.
+  if (input.notifyMode === "off") return false;
+
   // Quiet handoffs are suppressed in BOTH quiet and mirror modes.
   if (isQuietHandoffTurn(input.turn)) return false;
 

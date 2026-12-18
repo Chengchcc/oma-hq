@@ -31,7 +31,7 @@ import {
   getCommentSubscription,
   getConversationBinding,
   getConversationNotifyMode,
-  getDefaultP2pChatId,
+  getDefaultP2pChatIdForOwners,
   getInputCard,
   getProposalCardByProposalId,
   getRunCard,
@@ -88,6 +88,7 @@ import {
 import { MergeHold, renderMergedMessages } from "./merge-hold.js";
 import {
   type AttentionProposalItem,
+  closeStaleEphemeralWatchers,
   hasNewCompletedProposalTool,
   syncUnboundConversationsToP2p,
 } from "./p2p-fallback.js";
@@ -486,6 +487,10 @@ const watchers = new Map<string, WatcherHandle>();
 /** Which Lark chat each active watcher delivers to, so `/bind` seamlessly
  *  replaces an ephemeral P2P fallback watcher with the newly bound group chat. */
 const watcherChats = new Map<string, string>();
+/** Watchers created by the P2P fallback rail (not durable bindings). Each
+ *  sync closes the ones no longer in its desired set so the rail stays a
+ *  bounded view of recent activity instead of growing forever. */
+const ephemeralWatchers = new Set<string>();
 /** Latest AHP ChatState snapshot per watched conversation so a newly started
  *  run card (e.g. a parked waiting approval on an unbound conversation) paints
  *  immediately without waiting for another live AHP push. */
@@ -498,6 +503,7 @@ function closeWatcher(conversationId: string): void {
     watchers.delete(conversationId);
   }
   watcherChats.delete(conversationId);
+  ephemeralWatchers.delete(conversationId);
   latestChatStates.delete(conversationId);
 }
 
@@ -784,11 +790,15 @@ async function sendCompletedRunCard(
 function ensureWatcher(
   conversationId: string,
   larkChatId: string,
-  opts?: { skipInitialHistory?: boolean },
+  opts?: { skipInitialHistory?: boolean; ephemeral?: boolean },
 ) {
   const existing = watchers.get(conversationId);
   if (existing) {
-    if (watcherChats.get(conversationId) === larkChatId) return;
+    if (watcherChats.get(conversationId) === larkChatId) {
+      // A durable watcher stays durable; only promote ephemeral -> durable.
+      if (!opts?.ephemeral) ephemeralWatchers.delete(conversationId);
+      return;
+    }
     closeWatcher(conversationId);
   }
   const handle = watchConversationOverAhp(conversationId, larkChatId, {
@@ -949,12 +959,15 @@ function ensureWatcher(
       if (watchers.get(conversationId) === handle) {
         watchers.delete(conversationId);
         watcherChats.delete(conversationId);
+        ephemeralWatchers.delete(conversationId);
         latestChatStates.delete(conversationId);
       }
     },
   });
   watchers.set(conversationId, handle);
   watcherChats.set(conversationId, larkChatId);
+  if (opts?.ephemeral) ephemeralWatchers.add(conversationId);
+  else ephemeralWatchers.delete(conversationId);
   console.log(`[lark-bot] AHP watcher started: ${conversationId} → ${larkChatId}`);
 }
 
@@ -1131,12 +1144,16 @@ async function runP2pFallbackSync(): Promise<void> {
   }
   p2pFallbackInflight = true;
   try {
-    await syncUnboundConversationsToP2p({
+    // Fallback recipients are owners only: never leak an unbound approval to
+    // whichever allowed sender DM'd the bot last.
+    const p2pChatId = getDefaultP2pChatIdForOwners(state.db, await ownersOf());
+    const result = await syncUnboundConversationsToP2p({
       backendUrl: args.backendUrl,
       backendAuthToken: args.backendAuthToken,
       selfAgentId: args.agentId,
       isFrontDesk: args.agentId === "default",
-      getDefaultP2pChatId: () => getDefaultP2pChatId(state.db),
+      getDefaultP2pChatId: () => p2pChatId,
+      getConversationNotifyMode: (cid) => getConversationNotifyMode(state.db, cid),
       isConversationBound: (cid) => getConversationBinding(state.db, cid) !== null,
       getBoundChatId: (cid) => {
         const binding = getConversationBinding(state.db, cid);
@@ -1145,16 +1162,23 @@ async function runP2pFallbackSync(): Promise<void> {
       },
       hasRunCard: (rid) =>
         cardWatchers.has(rid) || startingCards.has(rid) || getRunCard(state.db, rid) !== null,
-      ensureP2pWatcher: (cid, p2pChatId) => {
-        ensureWatcher(cid, p2pChatId, { skipInitialHistory: true });
+      ensureP2pWatcher: (cid, targetChatId) => {
+        ensureWatcher(cid, targetChatId, { skipInitialHistory: true, ephemeral: true });
       },
-      startRunCard: (rid, cid, p2pChatId) => {
-        console.log(`[lark-bot] unbound attention run ${rid} (${cid}) → P2P ${p2pChatId}`);
-        void startRunCard(rid, cid, p2pChatId, null);
+      startRunCard: (rid, cid, targetChatId) => {
+        console.log(`[lark-bot] unbound attention run ${rid} (${cid}) → P2P ${targetChatId}`);
+        void startRunCard(rid, cid, targetChatId, null);
       },
       reconcileProposalCard,
       log: (msg) => console.warn(msg),
     });
+    if (result.ephemeralDesiredComplete) {
+      closeStaleEphemeralWatchers(
+        ephemeralWatchers,
+        new Set(result.ephemeralConversationIds),
+        closeWatcher,
+      );
+    }
   } finally {
     p2pFallbackInflight = false;
     if (p2pFallbackQueued) {
@@ -2250,6 +2274,7 @@ const cleanup = () => {
   for (const [, w] of watchers) w.close();
   watchers.clear();
   watcherChats.clear();
+  ephemeralWatchers.clear();
   latestChatStates.clear();
   for (const [, c] of cardWatchers) c.close();
   cardWatchers.clear();

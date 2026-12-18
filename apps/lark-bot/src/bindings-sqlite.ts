@@ -67,7 +67,8 @@ export function openBindings(agentId: string, stateRoot: string): Database {
   return db;
 }
 
-/** Attention mode for a bound conversation (`quiet` by default; `/mirror` opts in). */
+/** Attention mode for a conversation (`quiet` by default; `/mirror` opts in;
+ *  `/unbind` writes `off` to mute the session's fallback rail). */
 export function getConversationNotifyMode(
   db: Database,
   conversationId: string,
@@ -75,7 +76,7 @@ export function getConversationNotifyMode(
   const row = db
     .query("SELECT mode FROM conversation_notify_mode WHERE conversation_id = ?")
     .get(conversationId) as { mode: string } | null;
-  if (row?.mode === "mirror") return "mirror";
+  if (row?.mode === "mirror" || row?.mode === "off") return row.mode;
   return DEFAULT_NOTIFY_MODE;
 }
 
@@ -135,6 +136,35 @@ export function getDefaultP2pChatId(db: Database): string | null {
     .select({ larkChatId: schema.conversationBinding.larkChatId })
     .from(schema.conversationBinding)
     .where(eq(schema.conversationBinding.chatType, "p2p"))
+    .orderBy(desc(schema.conversationBinding.createdAt))
+    .limit(1)
+    .get();
+  return row?.larkChatId ?? null;
+}
+
+/** Most recent P2P DM chat belonging to one of `ownerOpenIds`. The fallback
+ *  rail must never leak unbound approvals to whoever DM'd the bot last: only
+ *  an owner's chat qualifies, and an empty owner list (or a `"*"`-only
+ *  allowlist, already filtered by the caller) yields no fallback at all. */
+export function getDefaultP2pChatIdForOwners(
+  db: Database,
+  ownerOpenIds: readonly string[],
+): string | null {
+  const owners = ownerOpenIds.filter((id) => id.length > 0 && id !== "*");
+  if (owners.length === 0) return null;
+  const row = d(db)
+    .select({ larkChatId: schema.conversationBinding.larkChatId })
+    .from(schema.conversationBinding)
+    .innerJoin(
+      schema.memberBinding,
+      eq(schema.memberBinding.larkChatId, schema.conversationBinding.larkChatId),
+    )
+    .where(
+      and(
+        eq(schema.conversationBinding.chatType, "p2p"),
+        inArray(schema.memberBinding.larkOpenId, owners),
+      ),
+    )
     .orderBy(desc(schema.conversationBinding.createdAt))
     .limit(1)
     .get();

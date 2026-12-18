@@ -529,9 +529,11 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
       const current = getConversationNotifyMode(db, targetConv);
       confirmInbound(db, event.event_id, targetConv, null);
       const desc =
-        current === "quiet"
-          ? "当前为 **安静模式 (`quiet`)**：仅推送飞书回复、审批/提问与最终交付（不镜像 Web 普通对话，不发中间接力播报）。发送 `/mirror` 可开启 Web 同步镜像。"
-          : "当前为 **镜像模式 (`mirror`)**：会同步推送 Web 端对话到飞书（内部 worker 接力仍保持静默）。发送 `/quiet` 可切回安静模式。";
+        current === "off"
+          ? "当前为 **已静音 (`off`)**：此会话不会自动推送审批/提问或最终交付到飞书。发送 `/quiet` 或 `/bind <会话ID>` 可恢复通知。"
+          : current === "quiet"
+            ? "当前为 **安静模式 (`quiet`)**：仅推送飞书回复、审批/提问与最终交付（不镜像 Web 普通对话，不发中间接力播报）。发送 `/mirror` 可开启 Web 同步镜像。"
+            : "当前为 **镜像模式 (`mirror`)**：会同步推送 Web 端对话到飞书（内部 worker 接力仍保持静默）。发送 `/quiet` 可切回安静模式。";
       await ctx.onCommandReply?.(event.chat_id, desc, targetConv);
       return {
         action: "consumed",
@@ -759,6 +761,9 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
       replacedConversationIds.push(...replaceChatConversationBinding(db, binding));
       if (slashCmd.notifyMode) {
         setConversationNotifyMode(db, targetConvId, slashCmd.notifyMode);
+      } else if (getConversationNotifyMode(db, targetConvId) === "off") {
+        // `/unbind` mutes the session; an explicit `/bind` is the way back.
+        setConversationNotifyMode(db, targetConvId, "quiet");
       }
     } else {
       const previousTopicOwners = new Set<string>();
@@ -815,6 +820,59 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
           ? `会话 ${label} 已绑定当前飞书群，已同步到${scopeLabel}。${modeNote}`
           : `已绑定会话 ${label} 至${scopeLabel}（历史消息不重复刷屏）。${modeNote}`;
     await ctx.onCommandReply?.(event.chat_id, replyText, targetConvId);
+    return {
+      action: "consumed",
+      conversationId: targetConvId,
+      triggered: false,
+      triggeredRuns: [],
+    };
+  }
+  if (slashCmd?.kind === "unbind") {
+    if (inboundExists(db, event.event_id, event.message_id)) {
+      return { action: "skipped", triggered: false, triggeredRuns: [] };
+    }
+    reserveInbound(db, event.event_id, event.message_id, event.chat_id);
+    if (slashCmd.invalidArgument) {
+      confirmInbound(db, event.event_id, null, null);
+      await ctx.onCommandReply?.(
+        event.chat_id,
+        "参数无效。用法：`/unbind`（解绑当前对话最近会话）或 `/unbind <会话ID>`（指定会话解绑/静音）。",
+      );
+      return { action: "consumed", triggered: false, triggeredRuns: [] };
+    }
+    let targetConvId: string | null;
+    let hadBinding: boolean;
+    if (slashCmd.conversationId) {
+      const binding = getConversationBinding(db, slashCmd.conversationId);
+      if (binding && binding.larkChatId !== event.chat_id) {
+        confirmInbound(db, event.event_id, null, null);
+        await ctx.onCommandReply?.(
+          event.chat_id,
+          `会话 \`${slashCmd.conversationId}\` 绑定在其他飞书对话，请到对应对话中解绑。`,
+        );
+        return { action: "consumed", triggered: false, triggeredRuns: [] };
+      }
+      targetConvId = slashCmd.conversationId;
+      hadBinding = binding !== null;
+    } else {
+      targetConvId = newestConversationForChat(db, event.chat_id);
+      hadBinding = targetConvId !== null;
+    }
+    if (!targetConvId) {
+      confirmInbound(db, event.event_id, null, null);
+      await ctx.onCommandReply?.(event.chat_id, "当前没有已绑定的会话，无需解绑。");
+      return { action: "consumed", triggered: false, triggeredRuns: [] };
+    }
+    if (hadBinding) forgetConversationBinding(db, targetConvId);
+    setConversationNotifyMode(db, targetConvId, "off");
+    ctx.onForgetBinding?.(targetConvId);
+    confirmInbound(db, event.event_id, targetConvId, null);
+    await ctx.onCommandReply?.(
+      event.chat_id,
+      hadBinding
+        ? `已解绑会话 \`${targetConvId}\`，并关闭该会话的自动兜底推送。发送 /bind <会话ID> 可重新绑定并恢复通知。`
+        : `会话 \`${targetConvId}\` 当前未绑定；已关闭该会话的自动兜底推送（静音）。发送 /bind <会话ID> 可重新绑定并恢复通知。`,
+    );
     return {
       action: "consumed",
       conversationId: targetConvId,

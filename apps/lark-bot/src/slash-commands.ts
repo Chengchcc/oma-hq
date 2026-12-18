@@ -9,6 +9,7 @@ import type { ConversationNotifyMode } from "./attention-policy.js";
 export type SlashCommand =
   | { kind: "new"; initialPrompt?: string }
   | { kind: "bind"; conversationId: string | null; notifyMode?: ConversationNotifyMode }
+  | { kind: "unbind"; conversationId: string | null; invalidArgument?: boolean }
   | { kind: "notify_mode"; mode: ConversationNotifyMode | null }
   | { kind: "compact" }
   | { kind: "stop" }
@@ -20,6 +21,7 @@ export const SLASH_HELP_TEXT = [
   "可用命令：",
   "- /new [消息]（或 /clear）— 开启全新对话（可附带首条消息）",
   "- /bind <会话ID> [--mirror] — 将当前飞书群/话题绑定到已有的 Web 会话（默认安静模式）",
+  "- /unbind [会话ID] — 解绑当前会话并关闭其未绑定通知兜底（/bind 可重新开启）",
   "- /quiet — 切换为安静模式（仅推送飞书回复、审批/提问与最终交付，不刷屏）",
   "- /mirror — 切换为镜像模式（同步推送 Web 端普通对话到飞书）",
   "- /notify — 查看当前通知模式（也可使用 /notify quiet 或 /notify mirror）",
@@ -122,6 +124,16 @@ export function parseSlashCommand(
       conversationId: normalizeBindConversationId(rest[0] ?? ""),
       ...(notifyMode ? { notifyMode } : {}),
     };
+  }
+
+  if (cleaned === "/unbind") return { kind: "unbind", conversationId: null };
+  const unbindMatch = /^\/unbind\s+([\s\S]+)$/.exec(cleaned);
+  if (unbindMatch?.[1]) {
+    const conversationId = normalizeBindConversationId(unbindMatch[1].trim().split(/\s+/)[0] ?? "");
+    if (!conversationId) {
+      return { kind: "unbind", conversationId: null, invalidArgument: true };
+    }
+    return { kind: "unbind", conversationId };
   }
 
   const newWithPrompt = /^\/new\s+([\s\S]+)$/.exec(cleaned);
