@@ -129,7 +129,40 @@ export function agentRunRoutes(input: {
     durationMs: number;
     /** Output generation throughput (outputTokens / s) across non-HITL runs, or null. */
     outputTokensPerSec: number | null;
+    /** cacheRead / (input + cacheRead + cacheWrite) across all runs, or null when the denominator is 0. */
+    cacheHitRate: number | null;
+    /** Token/run sums excluding each conversation's first (cold-start) run. */
+    steadyRuns: number;
+    steadyInputTokens: number;
+    steadyOutputTokens: number;
+    steadyCacheReadTokens: number;
+    steadyCacheWriteTokens: number;
+    /** Same hit-rate formula over the steady subset, or null when it has no input tokens. */
+    steadyCacheHitRate: number | null;
   };
+
+  type UsageCache = {
+    inputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+  };
+
+  function cacheHitRateOf(u: UsageCache): number | null {
+    const denom = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
+    return Number.isFinite(denom) && denom > 0 ? u.cacheReadTokens / denom : null;
+  }
+
+  /** A conversation's cold start is its earliest terminal run (by created_at,
+   *  then run_id), whether or not that run reported usage. The lookup is
+   *  global to the conversation so agent/today scopes do not re-exclude a
+   *  warm conversation's first run inside the window. */
+  const FIRST_RUN_OF_CONVERSATION_SQL = `ar.run_id = (
+    SELECT f.run_id FROM agent_run f
+     WHERE f.conversation_id = ar.conversation_id
+       AND f.terminal_result IS NOT NULL
+     ORDER BY f.created_at ASC, f.run_id ASC
+     LIMIT 1
+  )`;
 
   /** Active execution duration (ms) for tok/s calculation:
    *  1) Prefer pure LLM streaming duration (`$.usage.llmDurationMs`) when recorded.
@@ -211,7 +244,12 @@ export function agentRunRoutes(input: {
                 COALESCE(SUM(CASE
                   WHEN (${ACTIVE_DURATION_SQL}) > 0
                    AND CAST(json_extract(ar.terminal_result, '$.usage.outputTokens') AS REAL) > 0
-                  THEN CAST(json_extract(ar.terminal_result, '$.usage.outputTokens') AS REAL) ELSE 0 END), 0) AS speedOutputTokens
+                  THEN CAST(json_extract(ar.terminal_result, '$.usage.outputTokens') AS REAL) ELSE 0 END), 0) AS speedOutputTokens,
+                COALESCE(SUM(CASE WHEN NOT (${FIRST_RUN_OF_CONVERSATION_SQL}) THEN 1 ELSE 0 END), 0) AS steadyRuns,
+                COALESCE(SUM(CASE WHEN NOT (${FIRST_RUN_OF_CONVERSATION_SQL}) THEN CAST(json_extract(ar.terminal_result, '$.usage.inputTokens') AS REAL) ELSE 0 END), 0) AS steadyInputTokens,
+                COALESCE(SUM(CASE WHEN NOT (${FIRST_RUN_OF_CONVERSATION_SQL}) THEN CAST(json_extract(ar.terminal_result, '$.usage.outputTokens') AS REAL) ELSE 0 END), 0) AS steadyOutputTokens,
+                COALESCE(SUM(CASE WHEN NOT (${FIRST_RUN_OF_CONVERSATION_SQL}) THEN CAST(json_extract(ar.terminal_result, '$.usage.cacheReadTokens') AS REAL) ELSE 0 END), 0) AS steadyCacheReadTokens,
+                COALESCE(SUM(CASE WHEN NOT (${FIRST_RUN_OF_CONVERSATION_SQL}) THEN CAST(json_extract(ar.terminal_result, '$.usage.cacheWriteTokens') AS REAL) ELSE 0 END), 0) AS steadyCacheWriteTokens
            FROM agent_run ar
           WHERE ar.terminal_result IS NOT NULL ${where}
           GROUP BY ar.model_ref`,
@@ -226,6 +264,11 @@ export function agentRunRoutes(input: {
       reportedCostUsd: number;
       durationMs: number;
       speedOutputTokens: number;
+      steadyRuns: number;
+      steadyInputTokens: number;
+      steadyOutputTokens: number;
+      steadyCacheReadTokens: number;
+      steadyCacheWriteTokens: number;
     }>;
 
     const costs = await modelCosts;
@@ -239,6 +282,13 @@ export function agentRunRoutes(input: {
       costUsd: 0,
       durationMs: 0,
       outputTokensPerSec: null,
+      cacheHitRate: null,
+      steadyRuns: 0,
+      steadyInputTokens: 0,
+      steadyOutputTokens: 0,
+      steadyCacheReadTokens: 0,
+      steadyCacheWriteTokens: 0,
+      steadyCacheHitRate: null,
     };
     const priceUsage = (
       ref: { backendKind: string; modelId: string; harnessModel?: string },
@@ -269,6 +319,11 @@ export function agentRunRoutes(input: {
       t.cacheWriteTokens += g.cacheWriteTokens;
       t.durationMs += g.durationMs;
       speedOutputTokens += g.speedOutputTokens;
+      t.steadyRuns += g.steadyRuns;
+      t.steadyInputTokens += g.steadyInputTokens;
+      t.steadyOutputTokens += g.steadyOutputTokens;
+      t.steadyCacheReadTokens += g.steadyCacheReadTokens;
+      t.steadyCacheWriteTokens += g.steadyCacheWriteTokens;
       const ref = JSON.parse(g.model_ref) as {
         backendKind: string;
         modelId: string;
@@ -276,6 +331,20 @@ export function agentRunRoutes(input: {
       };
       t.costUsd += priceUsage(ref, g);
     }
+    const liveWarmCache = new Map<string, boolean>();
+    const liveIsWarm = (conversationId: string): boolean => {
+      let warm = liveWarmCache.get(conversationId);
+      if (warm === undefined) {
+        const row = db
+          .query(
+            "SELECT 1 AS ok FROM agent_run WHERE conversation_id = ? AND terminal_result IS NOT NULL LIMIT 1",
+          )
+          .get(conversationId) as { ok: number } | null;
+        warm = row !== null;
+        liveWarmCache.set(conversationId, warm);
+      }
+      return warm;
+    };
     if (livePredicate) {
       for (const live of uncommittedLiveUsage()) {
         if (!livePredicate(live)) continue;
@@ -285,12 +354,26 @@ export function agentRunRoutes(input: {
         t.cacheReadTokens += live.cacheReadTokens;
         t.cacheWriteTokens += live.cacheWriteTokens;
         t.costUsd += priceUsage(live.modelRef, live);
+        // A live run in a conversation with no terminal run yet is its cold start.
+        if (liveIsWarm(live.conversationId)) {
+          t.steadyRuns += 1;
+          t.steadyInputTokens += live.inputTokens;
+          t.steadyOutputTokens += live.outputTokens;
+          t.steadyCacheReadTokens += live.cacheReadTokens;
+          t.steadyCacheWriteTokens += live.cacheWriteTokens;
+        }
         if (live.llmDurationMs > 0 && live.outputTokens > 0) {
           t.durationMs += live.llmDurationMs;
           speedOutputTokens += live.outputTokens;
         }
       }
     }
+    t.cacheHitRate = cacheHitRateOf(t);
+    t.steadyCacheHitRate = cacheHitRateOf({
+      inputTokens: t.steadyInputTokens,
+      cacheReadTokens: t.steadyCacheReadTokens,
+      cacheWriteTokens: t.steadyCacheWriteTokens,
+    });
     if (t.durationMs > 0 && speedOutputTokens > 0) {
       t.outputTokensPerSec = Number((speedOutputTokens / (t.durationMs / 1000)).toFixed(1));
     }

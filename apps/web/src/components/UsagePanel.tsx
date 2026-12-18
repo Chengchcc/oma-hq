@@ -12,6 +12,13 @@ export type UsageTotals = {
   costUsd: number;
   durationMs?: number;
   outputTokensPerSec?: number | null;
+  cacheHitRate?: number | null;
+  steadyRuns?: number;
+  steadyInputTokens?: number;
+  steadyOutputTokens?: number;
+  steadyCacheReadTokens?: number;
+  steadyCacheWriteTokens?: number;
+  steadyCacheHitRate?: number | null;
 };
 
 const EMPTY: UsageTotals = {
@@ -23,6 +30,13 @@ const EMPTY: UsageTotals = {
   costUsd: 0,
   durationMs: 0,
   outputTokensPerSec: null,
+  cacheHitRate: null,
+  steadyRuns: 0,
+  steadyInputTokens: 0,
+  steadyOutputTokens: 0,
+  steadyCacheReadTokens: 0,
+  steadyCacheWriteTokens: 0,
+  steadyCacheHitRate: null,
 };
 
 /** Total tokens billed across all legs (uncached input + cache read + cache write + output). */
@@ -35,8 +49,23 @@ export function totalUsageTokens(totals: UsageTotals): number {
 /** Prompt KV-cache hit rate as a percentage [0, 100], or null when no input tokens exist. */
 export function cacheHitRatePct(totals: UsageTotals): number | null {
   const totalInput = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens;
-  if (totalInput <= 0) return null;
+  if (!Number.isFinite(totalInput) || totalInput <= 0) return null;
   return (totals.cacheReadTokens / totalInput) * 100;
+}
+
+/** Same hit-rate formula over the steady subset (each conversation's first run excluded). */
+export function steadyCacheHitRatePct(totals: UsageTotals): number | null {
+  const totalInput =
+    (totals.steadyInputTokens ?? 0) +
+    (totals.steadyCacheReadTokens ?? 0) +
+    (totals.steadyCacheWriteTokens ?? 0);
+  if (!Number.isFinite(totalInput) || totalInput <= 0) return null;
+  return ((totals.steadyCacheReadTokens ?? 0) / totalInput) * 100;
+}
+
+/** Render a hit-rate percentage, using an em dash when the denominator is empty. */
+export function fmtCacheHitPct(pct: number | null): string {
+  return pct === null || !Number.isFinite(pct) ? "—" : `${pct.toFixed(1)}%`;
 }
 
 /** Semantic color class for cache hit rate: >=80% ok, 50-79% warn, <50% err. */
@@ -63,6 +92,8 @@ function UsageRow({ label, totals }: { label: string; totals: UsageTotals }) {
   const total = totalUsageTokens(totals);
   const hitPct = cacheHitRatePct(totals);
   const hitTone = cacheHitToneClass(hitPct);
+  const steadyPct = steadyCacheHitRatePct(totals);
+  const steadyTone = cacheHitToneClass(steadyPct);
   const speed = fmtTokPerSec(totals.outputTokensPerSec);
   const barTone =
     hitPct === null
@@ -80,11 +111,15 @@ function UsageRow({ label, totals }: { label: string; totals: UsageTotals }) {
           {label}
         </span>
         <div className="flex items-center gap-2 font-mono text-[9px] tabular-nums">
-          {hitPct !== null && (
-            <span className={hitTone}>
-              {t("Cache")} {hitPct.toFixed(1)}%
-            </span>
-          )}
+          <span className={hitTone} title={t("All runs")}>
+            {t("Cache")} {fmtCacheHitPct(hitPct)}
+          </span>
+          <span
+            className={steadyTone}
+            title={t("Excludes each conversation's first run (cold start)")}
+          >
+            {t("Steady cache")} {fmtCacheHitPct(steadyPct)}
+          </span>
           {speed && <span className="text-(--ink)">{speed}</span>}
           <span className="text-(--ok)">≈${totals.costUsd.toFixed(2)}</span>
         </div>

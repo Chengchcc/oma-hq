@@ -56,6 +56,23 @@ interface SeededRun {
   branchId: string;
 }
 
+type UsageSummaryBody = {
+  conversation: {
+    runs: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    cacheHitRate: number | null;
+    steadyRuns: number;
+    steadyInputTokens: number;
+    steadyOutputTokens: number;
+    steadyCacheReadTokens: number;
+    steadyCacheWriteTokens: number;
+    steadyCacheHitRate: number | null;
+  } | null;
+};
+
 async function seedRun(
   status: "completed" | "failed",
   isError: boolean,
@@ -84,6 +101,38 @@ async function seedRun(
   const runId = acquired.run!.runId;
   if (!live) await runPort.finalizeRun(runId, outcome(status, isError));
   return { runId, conversationId, agentId, branchId: branch.branchId };
+}
+
+async function seedFollowupRun(
+  base: SeededRun,
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+  },
+  createdAt?: number,
+): Promise<SeededRun> {
+  const acquired = await backend.enqueueAndAcquire({
+    conversationId: base.conversationId,
+    agentId: base.agentId,
+    backendKind: "oma",
+    mode: "normal",
+    message: { role: "user", text: `followup-${++seq}` },
+    defaultModel: { backendKind: "oma", modelId: "fake/echo" },
+    configRevision: 1,
+    idempotencyKey: `ikey-${seq}`,
+  });
+  expect(acquired.acquired).toBe(true);
+  const runId = acquired.run!.runId;
+  await runPort.finalizeRun(runId, {
+    status: "completed",
+    usage: { ...usage, costUsd: 0 },
+  });
+  if (createdAt !== undefined) {
+    db.query("UPDATE agent_run SET created_at = ? WHERE run_id = ?").run(createdAt, runId);
+  }
+  return { ...base, runId };
 }
 
 let db: ReturnType<typeof openDb>;
@@ -617,5 +666,143 @@ describe("agent-run routes over seeded runs", () => {
     expect(settledBody.conversation!.runs).toBe(1);
     expect(settledBody.conversation!.inputTokens).toBe(500);
     expect(settledBody.conversation!.cacheReadTokens).toBe(4500);
+  });
+
+  test("usage summary splits total and steady cache hit rates across a conversation", async () => {
+    const base = await seedRun("completed", false);
+    db.query("UPDATE agent_run SET created_at = ?, terminal_result = ? WHERE run_id = ?").run(
+      Date.now() - 30_000,
+      JSON.stringify({
+        status: "completed",
+        usage: {
+          inputTokens: 950,
+          outputTokens: 10,
+          cacheReadTokens: 50,
+          cacheWriteTokens: 0,
+          costUsd: 0,
+        },
+      }),
+      base.runId,
+    );
+    const second = await seedFollowupRun(
+      base,
+      { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 0 },
+      Date.now() - 20_000,
+    );
+    const third = await seedFollowupRun(
+      base,
+      { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 0 },
+      Date.now() - 10_000,
+    );
+    expect(second.runId).not.toBe(third.runId);
+
+    const res = await api(
+      harness,
+      "GET",
+      `/api/usage/summary?conversationId=${base.conversationId}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as UsageSummaryBody;
+    const conv = body.conversation!;
+    expect(conv.runs).toBe(3);
+    expect(conv.inputTokens).toBe(1150);
+    expect(conv.cacheReadTokens).toBe(1850);
+    // Total rate keeps the existing formula over every run.
+    expect(conv.cacheHitRate).toBeCloseTo(1850 / 3000, 5);
+    // Steady subset drops the cold-start first run (50 / 1000 = 5%).
+    expect(conv.steadyRuns).toBe(2);
+    expect(conv.steadyInputTokens).toBe(200);
+    expect(conv.steadyOutputTokens).toBe(20);
+    expect(conv.steadyCacheReadTokens).toBe(1800);
+    expect(conv.steadyCacheWriteTokens).toBe(0);
+    expect(conv.steadyCacheHitRate).toBeCloseTo(0.9, 5);
+  });
+
+  test("usage summary steady cache hit rate is null for a single-run conversation", async () => {
+    const base = await seedRun("completed", false);
+    const res = await api(
+      harness,
+      "GET",
+      `/api/usage/summary?conversationId=${base.conversationId}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as UsageSummaryBody;
+    const conv = body.conversation!;
+    expect(conv.runs).toBe(1);
+    expect(conv.steadyRuns).toBe(0);
+    expect(conv.steadyInputTokens).toBe(0);
+    expect(conv.steadyCacheReadTokens).toBe(0);
+    expect(conv.steadyCacheHitRate).toBeNull();
+    // Total hit rate is untouched by the split (100 uncached input, 0 cache read).
+    expect(conv.cacheHitRate).toBe(0);
+  });
+
+  test("usage summary treats a first run without usage as the cold start consistently", async () => {
+    const base = await seedRun("failed", false);
+    db.query("UPDATE agent_run SET created_at = ? WHERE run_id = ?").run(
+      Date.now() - 20_000,
+      base.runId,
+    );
+    await seedFollowupRun(
+      base,
+      { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 0 },
+      Date.now() - 10_000,
+    );
+    const res = await api(
+      harness,
+      "GET",
+      `/api/usage/summary?conversationId=${base.conversationId}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as UsageSummaryBody;
+    const conv = body.conversation!;
+    // The failed first run counts as a run but contributes no tokens.
+    expect(conv.runs).toBe(2);
+    expect(conv.inputTokens).toBe(100);
+    expect(conv.cacheReadTokens).toBe(900);
+    expect(conv.cacheHitRate).toBeCloseTo(0.9, 5);
+    // Positional cold start: excluding it leaves the warm second run tokens.
+    expect(conv.steadyRuns).toBe(1);
+    expect(conv.steadyInputTokens).toBe(100);
+    expect(conv.steadyCacheReadTokens).toBe(900);
+    expect(conv.steadyCacheHitRate).toBeCloseTo(0.9, 5);
+  });
+
+  test("usage summary steady cache hit rate is null when the steady denominator is zero", async () => {
+    const base = await seedRun("completed", false);
+    db.query("UPDATE agent_run SET created_at = ?, terminal_result = ? WHERE run_id = ?").run(
+      Date.now() - 20_000,
+      JSON.stringify({
+        status: "completed",
+        usage: {
+          inputTokens: 50,
+          outputTokens: 10,
+          cacheReadTokens: 50,
+          cacheWriteTokens: 0,
+          costUsd: 0,
+        },
+      }),
+      base.runId,
+    );
+    await seedFollowupRun(
+      base,
+      { inputTokens: 0, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      Date.now() - 10_000,
+    );
+    const res = await api(
+      harness,
+      "GET",
+      `/api/usage/summary?conversationId=${base.conversationId}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as UsageSummaryBody;
+    const conv = body.conversation!;
+    expect(conv.runs).toBe(2);
+    expect(conv.cacheHitRate).toBeCloseTo(0.5, 5);
+    expect(conv.steadyRuns).toBe(1);
+    expect(conv.steadyInputTokens).toBe(0);
+    expect(conv.steadyCacheReadTokens).toBe(0);
+    expect(conv.steadyCacheWriteTokens).toBe(0);
+    expect(conv.steadyCacheHitRate).toBeNull();
   });
 });
