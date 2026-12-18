@@ -243,13 +243,20 @@ export function replaceChatConversationBinding(
 /** Startup reconciliation for databases created before the replacement rule:
  *  a FLAT chat (p2p / direct group) may still hold several bindings. Flat is
  *  identified by trusted routing signals only: p2p chats are always flat
- *  (ADR 0067 D4); native topic chats have `chat_mode = "topic"`; threaded plain
- *  groups carry Lark-assigned `omt_…` thread keys. `topicRootMessageId` is NOT
- *  a topic signal — flat chats set it when their first card is sent. Flat chats
- *  keep the newest binding and drop older rows, their topic keys in that chat
- *  and their comment bindings; the removed ids are returned so startup can
- *  skip/close their AHP watchers. */
-export function pruneFlatChatBindings(db: Database): string[] {
+ *  (ADR 0067 D4); native topic chats have `chat_mode = "topic"`; plain groups
+ *  configured for threaded replies (`replyMode: "thread"`, resolved from the
+ *  same config source as inbound `useThread`) legitimately hold one
+ *  conversation per topic even before an `omt_…` thread key is recorded.
+ *  `topicRootMessageId` is NOT a topic signal — flat chats set it when their
+ *  first card is sent. Flat chats keep the newest binding and drop older rows,
+ *  their topic keys in that chat and their comment bindings; the removed ids
+ *  are returned so startup can skip/close their AHP watchers. */
+export function pruneFlatChatBindings(
+  db: Database,
+  options: {
+    isThreadReplyMode: (larkChatId: string) => boolean;
+  },
+): string[] {
   return db.transaction(() => {
     const rows = d(db).select().from(schema.conversationBinding).all().map(toConversationBinding);
     const byChat = new Map<string, ConversationBinding[]>();
@@ -264,6 +271,7 @@ export function pruneFlatChatBindings(db: Database): string[] {
       if (bindings.some((b) => b.chatMode === "topic")) continue;
       const isP2p = bindings.every((b) => b.chatType === "p2p" || b.chatMode === "p2p");
       if (!isP2p) {
+        if (options.isThreadReplyMode(chatId)) continue;
         const hasThreadKeys = d(db)
           .select({ topicKey: schema.topicBinding.topicKey })
           .from(schema.topicBinding)

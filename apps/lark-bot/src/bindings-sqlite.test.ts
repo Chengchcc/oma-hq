@@ -337,7 +337,30 @@ describe("bindings-sqlite", () => {
     rememberTopicKeys(db4, "oc_legacy_thread", "conv_thread_a", ["omt_thread_a"], 100);
     rememberTopicKeys(db4, "oc_legacy_thread", "conv_thread_b", ["omt_thread_b"], 200);
 
-    const removed = pruneFlatChatBindings(db4);
+    // Thread replyMode group whose topics only have om_ keys (no thread id yet):
+    // replyMode is the same source inbound uses, so these are topic-routed.
+    putConversationBinding(db4, {
+      conversationId: "conv_thread_om_a",
+      larkChatId: "oc_legacy_thread_om",
+      chatType: "group",
+      chatMode: "group",
+      topicRootMessageId: "om_top_a",
+      createdAt: 100,
+    });
+    putConversationBinding(db4, {
+      conversationId: "conv_thread_om_b",
+      larkChatId: "oc_legacy_thread_om",
+      chatType: "group",
+      chatMode: "group",
+      topicRootMessageId: "om_top_b",
+      createdAt: 200,
+    });
+    rememberTopicKeys(db4, "oc_legacy_thread_om", "conv_thread_om_a", ["om_top_a"], 100);
+    rememberTopicKeys(db4, "oc_legacy_thread_om", "conv_thread_om_b", ["om_top_b"], 200);
+
+    const removed = pruneFlatChatBindings(db4, {
+      isThreadReplyMode: (chatId) => chatId === "oc_legacy_thread_om",
+    });
 
     expect(removed.sort()).toEqual(["conv_dm_old", "conv_legacy_mid", "conv_legacy_old"]);
     expect(
@@ -359,6 +382,13 @@ describe("bindings-sqlite", () => {
     expect(
       listConversationBindings(db4).filter((b) => b.larkChatId === "oc_legacy_thread"),
     ).toHaveLength(2);
+    expect(
+      listConversationBindings(db4).filter((b) => b.larkChatId === "oc_legacy_thread_om"),
+    ).toHaveLength(2);
+    expect(getConversationBinding(db4, "conv_thread_om_a")).not.toBeNull();
+    expect(findConversationByTopicKey(db4, "oc_legacy_thread_om", "om_top_a")).toBe(
+      "conv_thread_om_a",
+    );
     db4.close();
   });
 

@@ -1080,7 +1080,12 @@ function startRestoredWatchers(): void {
   // Legacy databases may predate the one-conversation-per-flat-chat rule:
   // prune their duplicate flat bindings before starting watchers so an old
   // conversation cannot resume pushing into the same group.
-  for (const staleId of pruneFlatChatBindings(state.db)) {
+  for (const staleId of pruneFlatChatBindings(state.db, {
+    // Same replyMode source as inbound `useThread`; if the config could not be
+    // loaded, defer plain-group cleanup rather than guessing.
+    isThreadReplyMode: (chatId) =>
+      cachedLarkAccessConfig === null || replyModeForChat(chatId) === "thread",
+  })) {
     closeWatcher(staleId);
   }
   for (const binding of listConversationBindings(state.db)) {
