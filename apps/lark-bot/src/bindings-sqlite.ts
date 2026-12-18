@@ -241,10 +241,11 @@ export function replaceChatConversationBinding(
 }
 
 /** Startup reconciliation for databases created before the replacement rule:
- *  a FLAT chat (p2p / direct group) may still hold several bindings. A chat is
- *  treated as flat only when NONE of its bindings carries topic context
- *  (`chat_mode = "topic"` or a topic root); topic chats and thread-mode groups
- *  legitimately hold one conversation per topic and are left alone. Flat chats
+ *  a FLAT chat (p2p / direct group) may still hold several bindings. Flat is
+ *  identified by trusted routing signals only: p2p chats are always flat
+ *  (ADR 0067 D4); native topic chats have `chat_mode = "topic"`; threaded plain
+ *  groups carry Lark-assigned `omt_…` thread keys. `topicRootMessageId` is NOT
+ *  a topic signal — flat chats set it when their first card is sent. Flat chats
  *  keep the newest binding and drop older rows, their topic keys in that chat
  *  and their comment bindings; the removed ids are returned so startup can
  *  skip/close their AHP watchers. */
@@ -260,10 +261,17 @@ export function pruneFlatChatBindings(db: Database): string[] {
     const removed: string[] = [];
     for (const [chatId, bindings] of byChat) {
       if (bindings.length < 2) continue;
-      const topicRouted = bindings.some(
-        (b) => b.chatMode === "topic" || b.topicRootMessageId !== null,
-      );
-      if (topicRouted) continue;
+      if (bindings.some((b) => b.chatMode === "topic")) continue;
+      const isP2p = bindings.every((b) => b.chatType === "p2p" || b.chatMode === "p2p");
+      if (!isP2p) {
+        const hasThreadKeys = d(db)
+          .select({ topicKey: schema.topicBinding.topicKey })
+          .from(schema.topicBinding)
+          .where(eq(schema.topicBinding.larkChatId, chatId))
+          .all()
+          .some((row) => row.topicKey.startsWith("omt_"));
+        if (hasThreadKeys) continue;
+      }
       const sorted = [...bindings].sort(
         (a, b) => b.createdAt - a.createdAt || a.conversationId.localeCompare(b.conversationId),
       );

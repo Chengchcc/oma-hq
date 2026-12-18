@@ -262,6 +262,8 @@ describe("bindings-sqlite", () => {
       larkChatId: "oc_legacy_flat",
       chatType: "group",
       chatMode: "group",
+      // Flat chats get a topic root once their first card is sent.
+      topicRootMessageId: "om_card_old",
       createdAt: 100,
     });
     putConversationBinding(db4, {
@@ -269,6 +271,7 @@ describe("bindings-sqlite", () => {
       larkChatId: "oc_legacy_flat",
       chatType: "group",
       chatMode: "group",
+      topicRootMessageId: null,
       createdAt: 200,
     });
     putConversationBinding(db4, {
@@ -276,9 +279,28 @@ describe("bindings-sqlite", () => {
       larkChatId: "oc_legacy_flat",
       chatType: "group",
       chatMode: "group",
+      topicRootMessageId: "om_card_new",
       createdAt: 300,
     });
-    rememberTopicKeys(db4, "oc_legacy_flat", "conv_legacy_old", ["om_legacy_key"], 100);
+    rememberTopicKeys(db4, "oc_legacy_flat", "conv_legacy_old", ["om_card_old"], 100);
+    // A p2p reply chain can carry a root and even an omt_ key, but p2p is still flat.
+    putConversationBinding(db4, {
+      conversationId: "conv_dm_old",
+      larkChatId: "oc_legacy_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      topicRootMessageId: "om_dm_card_old",
+      createdAt: 100,
+    });
+    putConversationBinding(db4, {
+      conversationId: "conv_dm_new",
+      larkChatId: "oc_legacy_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      topicRootMessageId: "om_dm_card_new",
+      createdAt: 200,
+    });
+    rememberTopicKeys(db4, "oc_legacy_dm", "conv_dm_old", ["om_dm_card_old", "omt_dm_chain"], 100);
     // Topic chat and thread-mode group legitimately hold one conversation per topic.
     putConversationBinding(db4, {
       conversationId: "conv_topic_a",
@@ -312,10 +334,12 @@ describe("bindings-sqlite", () => {
       topicRootMessageId: "om_thread_b",
       createdAt: 200,
     });
+    rememberTopicKeys(db4, "oc_legacy_thread", "conv_thread_a", ["omt_thread_a"], 100);
+    rememberTopicKeys(db4, "oc_legacy_thread", "conv_thread_b", ["omt_thread_b"], 200);
 
     const removed = pruneFlatChatBindings(db4);
 
-    expect(removed.sort()).toEqual(["conv_legacy_mid", "conv_legacy_old"]);
+    expect(removed.sort()).toEqual(["conv_dm_old", "conv_legacy_mid", "conv_legacy_old"]);
     expect(
       listConversationBindings(db4)
         .filter((b) => b.larkChatId === "oc_legacy_flat")
@@ -323,7 +347,12 @@ describe("bindings-sqlite", () => {
     ).toEqual(["conv_legacy_new"]);
     expect(getConversationBinding(db4, "conv_legacy_old")).toBeNull();
     expect(getConversationBinding(db4, "conv_legacy_mid")).toBeNull();
-    expect(findConversationByTopicKey(db4, "oc_legacy_flat", "om_legacy_key")).toBeNull();
+    expect(findConversationByTopicKey(db4, "oc_legacy_flat", "om_card_old")).toBeNull();
+    expect(
+      listConversationBindings(db4)
+        .filter((b) => b.larkChatId === "oc_legacy_dm")
+        .map((b) => b.conversationId),
+    ).toEqual(["conv_dm_new"]);
     expect(
       listConversationBindings(db4).filter((b) => b.larkChatId === "oc_legacy_topic"),
     ).toHaveLength(2);
