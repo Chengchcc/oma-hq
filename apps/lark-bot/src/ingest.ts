@@ -17,6 +17,7 @@ import {
   putMemberBinding,
   rebindConversation,
   rememberTopicKeys,
+  replaceChatConversationBinding,
   reserveInbound,
   setConversationNotifyMode,
   setTopicRoot,
@@ -734,25 +735,53 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
     const nextCreatedAt = Math.max(Date.now(), (prevBinding?.createdAt ?? 0) + 1);
     const bindRememberKeys = topicKeysToRemember(event);
 
-    db.transaction(() => {
-      upsertConversationBinding(db, {
-        conversationId: targetConvId,
-        larkChatId: event.chat_id,
-        chatType: event.chat_type,
-        chatMode:
-          alreadySameChat && existingBinding.chatMode
-            ? existingBinding.chatMode
-            : (prevBinding?.chatMode ?? null),
-        topicRootMessageId: useThread ? topicRootMessageId(event) : null,
-        createdAt: nextCreatedAt,
-      });
-      if (useThread) {
-        assignTopicKeys(db, event.chat_id, targetConvId, bindRememberKeys, nextCreatedAt);
-      }
+    // One group = one inbound conversation. In flat mode the new binding
+    // replaces every other conversation previously bound to this chat. In
+    // topic mode the keys being assigned belong to this topic; any previous
+    // owner of those keys is dropped too, so its watcher stops pushing into
+    // the topic while replies route to the new conversation.
+    const replacedConversationIds: string[] = [];
+    const binding = {
+      conversationId: targetConvId,
+      larkChatId: event.chat_id,
+      chatType: event.chat_type,
+      chatMode:
+        alreadySameChat && existingBinding.chatMode
+          ? existingBinding.chatMode
+          : (prevBinding?.chatMode ?? null),
+      topicRootMessageId: useThread ? topicRootMessageId(event) : null,
+      createdAt: nextCreatedAt,
+    };
+
+    if (!useThread) {
+      replacedConversationIds.push(...replaceChatConversationBinding(db, binding));
       if (slashCmd.notifyMode) {
         setConversationNotifyMode(db, targetConvId, slashCmd.notifyMode);
       }
-    })();
+    } else {
+      const previousTopicOwners = new Set<string>();
+      for (const key of bindRememberKeys) {
+        const owner = findConversationByTopicKey(db, event.chat_id, key);
+        if (owner && owner !== targetConvId) previousTopicOwners.add(owner);
+      }
+      db.transaction(() => {
+        upsertConversationBinding(db, binding);
+        assignTopicKeys(db, event.chat_id, targetConvId, bindRememberKeys, nextCreatedAt);
+        if (slashCmd.notifyMode) {
+          setConversationNotifyMode(db, targetConvId, slashCmd.notifyMode);
+        }
+      })();
+      for (const oldId of previousTopicOwners) {
+        const oldBinding = getConversationBinding(db, oldId);
+        if (oldBinding?.larkChatId !== event.chat_id) continue;
+        forgetConversationBinding(db, oldId);
+        replacedConversationIds.push(oldId);
+      }
+    }
+
+    for (const oldId of replacedConversationIds) {
+      ctx.onForgetBinding?.(oldId);
+    }
 
     onNewBinding?.(targetConvId, event.chat_id, { skipInitialHistory: !alreadySameChat });
     confirmInbound(db, event.event_id, targetConvId, null);
@@ -769,11 +798,17 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
         : null;
     const label = rawTitle ? `「${rawTitle}」（${targetConvId}）` : `\`${targetConvId}\``;
     const scopeLabel = useThread ? "此话题" : "当前飞书群";
+    const replacedNote =
+      replacedConversationIds.length > 0
+        ? `已替换旧会话 ${replacedConversationIds.map((id) => `\`${id}\``).join("、")}（旧会话不再向${scopeLabel}推送）。`
+        : "";
     const replyText = movedFromOtherChat
-      ? `已将会话 ${label} 改绑至当前飞书群（原群已解绑）。${modeNote}`
-      : alreadySameChat
-        ? `会话 ${label} 已绑定当前飞书群，已同步到${scopeLabel}。${modeNote}`
-        : `已绑定会话 ${label} 至${scopeLabel}（历史消息不重复刷屏）。${modeNote}`;
+      ? `已将会话 ${label} 改绑至当前飞书群（原群已解绑）。${replacedNote}${modeNote}`
+      : replacedConversationIds.length > 0
+        ? `已绑定会话 ${label} 至${scopeLabel}，${replacedNote}${modeNote}`
+        : alreadySameChat
+          ? `会话 ${label} 已绑定当前飞书群，已同步到${scopeLabel}。${modeNote}`
+          : `已绑定会话 ${label} 至${scopeLabel}（历史消息不重复刷屏）。${modeNote}`;
     await ctx.onCommandReply?.(event.chat_id, replyText, targetConvId);
     return {
       action: "consumed",
@@ -807,12 +842,13 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
 
     if (!useThread) {
       // Single-room model (DM per ADR 0067 D4, or plain group in direct replyMode):
-      // insert a strictly newer binding so `newestConversationForChat` routes all
-      // subsequent messages here.
+      // replace the previous conversation in this chat so only the fresh room
+      // remains the inbound target (one chat = one conversation); the old
+      // watcher is closed through onForgetBinding.
       const prevId = newestConversationForChat(db, event.chat_id);
       const prevBinding = prevId ? getConversationBinding(db, prevId) : null;
       const nextCreatedAt = Math.max(Date.now(), (prevBinding?.createdAt ?? 0) + 1);
-      putConversationBinding(db, {
+      const replaced = replaceChatConversationBinding(db, {
         conversationId: freshRoom,
         larkChatId: event.chat_id,
         chatType: event.chat_type,
@@ -820,6 +856,7 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
         topicRootMessageId: null,
         createdAt: nextCreatedAt,
       });
+      for (const oldId of replaced) ctx.onForgetBinding?.(oldId);
       onNewBinding?.(freshRoom, event.chat_id);
     } else {
       let oldTopicConv: string | null = null;
@@ -998,22 +1035,27 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
     const prevId = newestConversationForChat(db, event.chat_id);
     const prevBinding = prevId ? getConversationBinding(db, prevId) : null;
     const nextCreatedAt = Math.max(Date.now(), (prevBinding?.createdAt ?? 0) + 1);
-    db.transaction(() => {
-      putConversationBinding(db, {
-        conversationId: roomId,
-        larkChatId: event.chat_id,
-        chatType: event.chat_type,
-        chatMode: prevBinding?.chatMode ?? null,
-        // Topic/thread mode roots the topic on this message; direct mode & DMs
-        // stay flat with no topic root.
-        topicRootMessageId: useThread ? topicRootMessageId(event) : null,
-        createdAt: nextCreatedAt,
-      });
-      if (useThread) {
-        rememberTopicKeys(db, event.chat_id, roomId, rememberKeys, nextCreatedAt);
-      }
+    const binding = {
+      conversationId: roomId,
+      larkChatId: event.chat_id,
+      chatType: event.chat_type,
+      chatMode: prevBinding?.chatMode ?? null,
+      // Topic/thread mode roots the topic on this message; direct mode & DMs
+      // stay flat with no topic root.
+      topicRootMessageId: useThread ? topicRootMessageId(event) : null,
+      createdAt: nextCreatedAt,
+    };
+    if (!useThread) {
+      const replaced = replaceChatConversationBinding(db, binding);
       putMemberBinding(db, event.chat_id, event.sender_id, memberId);
-    })();
+      for (const oldId of replaced) ctx.onForgetBinding?.(oldId);
+    } else {
+      db.transaction(() => {
+        putConversationBinding(db, binding);
+        rememberTopicKeys(db, event.chat_id, roomId, rememberKeys, nextCreatedAt);
+        putMemberBinding(db, event.chat_id, event.sender_id, memberId);
+      })();
+    }
     onNewBinding?.(roomId, event.chat_id);
   }
 

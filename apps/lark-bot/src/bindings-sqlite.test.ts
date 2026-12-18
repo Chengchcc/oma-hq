@@ -20,6 +20,7 @@ import {
   rebindConversation,
   recordAccessRequest,
   rememberTopicKeys,
+  replaceChatConversationBinding,
   reserveInbound,
   setTopicRoot,
   updateChatMode,
@@ -158,6 +159,53 @@ describe("bindings-sqlite", () => {
     expect(ensureTopicRoot(db, "oc_legacy", "conv_legacy")).toBe("om_topic_root");
     // Persisted: the second call reads the column, not the keys.
     expect(getConversationBinding(db, "conv_legacy")!.topicRootMessageId).toBe("om_topic_root");
+  });
+
+  test("replaceChatConversationBinding keeps one conversation per flat chat", () => {
+    const db2 = openBindings("test-agent", `${testDir}-replace`);
+    putConversationBinding(db2, {
+      conversationId: "conv_old_1",
+      larkChatId: "oc_flat",
+      chatType: "group",
+      chatMode: "group",
+      createdAt: 100,
+    });
+    putConversationBinding(db2, {
+      conversationId: "conv_old_2",
+      larkChatId: "oc_flat",
+      chatType: "group",
+      chatMode: "group",
+      createdAt: 200,
+    });
+    putConversationBinding(db2, {
+      conversationId: "conv_other_chat",
+      larkChatId: "oc_other",
+      chatType: "group",
+      chatMode: "group",
+      createdAt: 150,
+    });
+    rememberTopicKeys(db2, "oc_flat", "conv_old_1", ["om_old_key"], 100);
+
+    const replaced = replaceChatConversationBinding(db2, {
+      conversationId: "conv_new",
+      larkChatId: "oc_flat",
+      chatType: "group",
+      chatMode: "group",
+      topicRootMessageId: null,
+      createdAt: 300,
+    });
+
+    expect(replaced.sort()).toEqual(["conv_old_1", "conv_old_2"]);
+    expect(
+      listConversationBindings(db2)
+        .filter((b) => b.larkChatId === "oc_flat")
+        .map((b) => b.conversationId),
+    ).toEqual(["conv_new"]);
+    expect(newestConversationForChat(db2, "oc_flat")).toBe("conv_new");
+    expect(findConversationByTopicKey(db2, "oc_flat", "om_old_key")).toBeNull();
+    // Another chat's binding is untouched.
+    expect(getConversationBinding(db2, "conv_other_chat")?.larkChatId).toBe("oc_other");
+    db2.close();
   });
 
   test("rebindConversation moves the binding AND its topic keys", () => {

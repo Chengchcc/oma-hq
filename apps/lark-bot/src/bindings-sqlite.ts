@@ -184,6 +184,39 @@ export function upsertConversationBinding(db: Database, binding: ConversationBin
     .run();
 }
 
+/** Replace the flat conversation binding for a chat (one chat = one inbound
+ *  conversation). Every other conversation bound to the chat is dropped in the
+ *  same transaction, together with its topic keys, and the removed conversation
+ *  ids are returned so the caller can close their AHP watchers. This is the
+ *  binding-layer guarantee behind "one group, one conversation": direct-mode
+ *  routing never has to pick a winner by `created_at`. */
+export function replaceChatConversationBinding(
+  db: Database,
+  binding: ConversationBinding,
+): string[] {
+  return db.transaction(() => {
+    const others = d(db)
+      .select({ conversationId: schema.conversationBinding.conversationId })
+      .from(schema.conversationBinding)
+      .where(eq(schema.conversationBinding.larkChatId, binding.larkChatId))
+      .all()
+      .map((row) => row.conversationId)
+      .filter((id) => id !== binding.conversationId);
+    for (const conversationId of others) {
+      d(db)
+        .delete(schema.topicBinding)
+        .where(eq(schema.topicBinding.conversationId, conversationId))
+        .run();
+      d(db)
+        .delete(schema.conversationBinding)
+        .where(eq(schema.conversationBinding.conversationId, conversationId))
+        .run();
+    }
+    upsertConversationBinding(db, binding);
+    return others;
+  })();
+}
+
 // ─── comment_binding / comment_subscription (ADR 0044) ─────────────
 
 /** One comment line (document + comment thread) and the conversation it owns. */

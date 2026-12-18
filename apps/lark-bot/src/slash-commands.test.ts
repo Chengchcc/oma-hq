@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   findConversationByTopicKey,
   getConversationBinding,
+  listConversationBindings,
   newestConversationForChat,
   openBindings,
   putConversationBinding,
@@ -513,5 +514,186 @@ describe("ingest slash commands", () => {
     // Existing topic key omt_topic_b was overwritten to point at conv_move
     expect(findConversationByTopicKey(db, "oc_group_new", "omt_topic_b")).toBe("conv_move");
     expect(bindings).toEqual([{ convId: "conv_move", chatId: "oc_group_new", skip: true }]);
+  });
+
+  test("group /bind twice replaces the old conversation and routes replies only to the new one", async () => {
+    const db = makeDb();
+    const replies: Array<{ chatId: string; text: string; convId?: string }> = [];
+    const forgotten: string[] = [];
+    const bindings: Array<{ convId: string; chatId: string; skip?: boolean }> = [];
+    const seen = mockFetch([
+      AGENT_CFG,
+      { body: { conversationId: "conv_first", agentId: "agent-slash", title: "旧会话" } },
+      AGENT_CFG,
+      { body: { conversationId: "conv_second", agentId: "agent-slash", title: "新会话" } },
+      // Follow-up message in the same plain group
+      AGENT_CFG,
+      { body: { seq: 31, triggeredRuns: [] } },
+    ]);
+
+    const ctx = {
+      db,
+      selfAgentId: "agent-slash",
+      selfAgentName: "TestBot",
+      botDisplayName: "TestBot",
+      backendUrl: "http://localhost",
+      backendAuthToken: null,
+      profile: "test",
+      onForgetBinding: (id: string) => forgotten.push(id),
+      onNewBinding: (convId: string, chatId: string, opts?: { skipInitialHistory?: boolean }) => {
+        bindings.push({ convId, chatId, skip: opts?.skipInitialHistory });
+      },
+      onCommandReply: async (chatId: string, text: string, convId?: string) => {
+        replies.push({ chatId, text, convId });
+      },
+    };
+
+    const first = await ingest(
+      dmEvent({
+        event_id: "e_one_bind_1",
+        message_id: "om_one_bind_1",
+        chat_id: "oc_group_one",
+        chat_type: "group",
+        content: "@_user_1 /bind conv_first",
+        mentions: [{ key: "@_user_1", name: "TestBot" }],
+      }),
+      ctx,
+    );
+    expect(first.conversationId).toBe("conv_first");
+    expect(replies[0]?.text).toContain("已绑定会话");
+    expect(replies[0]?.text).not.toContain("已替换旧会话");
+
+    const second = await ingest(
+      dmEvent({
+        event_id: "e_one_bind_2",
+        message_id: "om_one_bind_2",
+        chat_id: "oc_group_one",
+        chat_type: "group",
+        content: "@_user_1 /bind conv_second",
+        mentions: [{ key: "@_user_1", name: "TestBot" }],
+      }),
+      ctx,
+    );
+    expect(second.conversationId).toBe("conv_second");
+    // The old conversation is gone from the binding table and its watcher was asked to close.
+    expect(forgotten).toEqual(["conv_first"]);
+    expect(getConversationBinding(db, "conv_first")).toBeNull();
+    expect(
+      listConversationBindings(db)
+        .filter((b) => b.larkChatId === "oc_group_one")
+        .map((b) => b.conversationId),
+    ).toEqual(["conv_second"]);
+    expect(replies[1]?.text).toContain("已替换旧会话");
+    expect(replies[1]?.text).toContain("`conv_first`");
+    expect(replies[1]?.text).toContain("旧会话不再向当前飞书群推送");
+    expect(replies[1]?.text).toContain("新会话");
+
+    const follow = await ingest(
+      dmEvent({
+        event_id: "e_one_follow",
+        message_id: "om_one_follow",
+        chat_id: "oc_group_one",
+        chat_type: "group",
+        content: "@_user_1 现在进哪个会话",
+        mentions: [{ key: "@_user_1", name: "TestBot" }],
+      }),
+      ctx,
+    );
+    expect(follow.conversationId).toBe("conv_second");
+    expect(seen.some((r) => r.url.includes("/api/conversations/conv_second/messages"))).toBe(true);
+    expect(seen.some((r) => r.url.includes("/api/conversations/conv_first/messages"))).toBe(false);
+    expect(bindings.map((b) => b.convId)).toEqual(["conv_first", "conv_second"]);
+  });
+
+  test("group /bind in the same topic replaces the old topic conversation and stops its watcher", async () => {
+    const db = makeDb();
+    putConversationBinding(db, {
+      conversationId: "conv_topic_old",
+      larkChatId: "oc_group_topic_rebind",
+      chatType: "group",
+      chatMode: "topic",
+      topicRootMessageId: "om_old_root",
+      createdAt: 1000,
+    });
+    rememberTopicKeys(
+      db,
+      "oc_group_topic_rebind",
+      "conv_topic_old",
+      ["omt_old_topic", "om_old_root"],
+      1000,
+    );
+
+    const replies: Array<{ chatId: string; text: string; convId?: string }> = [];
+    const forgotten: string[] = [];
+    const seen = mockFetch([
+      AGENT_CFG,
+      { body: { conversationId: "conv_topic_new", agentId: "agent-slash", title: "新话题会话" } },
+      // Follow-up in the same topic
+      AGENT_CFG,
+      { body: { seq: 9, triggeredRuns: [] } },
+    ]);
+    const ctx = {
+      db,
+      selfAgentId: "agent-slash",
+      selfAgentName: "TestBot",
+      botDisplayName: "TestBot",
+      backendUrl: "http://localhost",
+      backendAuthToken: null,
+      profile: "test",
+      onForgetBinding: (id: string) => forgotten.push(id),
+      onCommandReply: async (chatId: string, text: string, convId?: string) => {
+        replies.push({ chatId, text, convId });
+      },
+    };
+
+    const bindRes = await ingest(
+      dmEvent({
+        event_id: "e_topic_rebind",
+        message_id: "om_topic_bind_new",
+        chat_id: "oc_group_topic_rebind",
+        chat_type: "group",
+        thread_id: "omt_old_topic",
+        root_id: "om_old_root",
+        content: "@_user_1 /bind conv_topic_new",
+        mentions: [{ key: "@_user_1", name: "TestBot" }],
+      }),
+      ctx,
+    );
+
+    expect(bindRes.conversationId).toBe("conv_topic_new");
+    expect(forgotten).toEqual(["conv_topic_old"]);
+    expect(getConversationBinding(db, "conv_topic_old")).toBeNull();
+    expect(findConversationByTopicKey(db, "oc_group_topic_rebind", "omt_old_topic")).toBe(
+      "conv_topic_new",
+    );
+    expect(
+      listConversationBindings(db)
+        .filter((b) => b.larkChatId === "oc_group_topic_rebind")
+        .map((b) => b.conversationId),
+    ).toEqual(["conv_topic_new"]);
+    expect(replies[0]?.text).toContain("已替换旧会话");
+    expect(replies[0]?.text).toContain("`conv_topic_old`");
+    expect(replies[0]?.text).toContain("旧会话不再向此话题推送");
+
+    const follow = await ingest(
+      dmEvent({
+        event_id: "e_topic_follow",
+        message_id: "om_topic_follow",
+        chat_id: "oc_group_topic_rebind",
+        chat_type: "group",
+        thread_id: "omt_old_topic",
+        root_id: "om_old_root",
+        content: "@_user_1 继续这个话题",
+        mentions: [{ key: "@_user_1", name: "TestBot" }],
+      }),
+      ctx,
+    );
+    expect(follow.conversationId).toBe("conv_topic_new");
+    expect(seen.some((r) => r.url.includes("/api/conversations/conv_topic_new/messages"))).toBe(
+      true,
+    );
+    expect(seen.some((r) => r.url.includes("/api/conversations/conv_topic_old/messages"))).toBe(
+      false,
+    );
   });
 });
