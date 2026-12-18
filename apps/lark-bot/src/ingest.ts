@@ -12,6 +12,7 @@ import {
   inboundExists,
   isApprovedAccessRequester,
   listActiveRunCards,
+  listTopicKeys,
   newestConversationForChat,
   putConversationBinding,
   putMemberBinding,
@@ -735,11 +736,12 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
     const nextCreatedAt = Math.max(Date.now(), (prevBinding?.createdAt ?? 0) + 1);
     const bindRememberKeys = topicKeysToRemember(event);
 
-    // One group = one inbound conversation. In flat mode the new binding
+    // One group = one inbound conversation in flat mode: the new binding
     // replaces every other conversation previously bound to this chat. In
-    // topic mode the keys being assigned belong to this topic; any previous
-    // owner of those keys is dropped too, so its watcher stops pushing into
-    // the topic while replies route to the new conversation.
+    // topic mode the keys being assigned belong to this topic: assignTopicKeys
+    // moves them to the new conversation, and an old owner is unbound only when
+    // it has no remaining topic keys in this chat (it may still own another
+    // topic, whose binding and watcher must stay alive).
     const replacedConversationIds: string[] = [];
     const binding = {
       conversationId: targetConvId,
@@ -774,6 +776,9 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
       for (const oldId of previousTopicOwners) {
         const oldBinding = getConversationBinding(db, oldId);
         if (oldBinding?.larkChatId !== event.chat_id) continue;
+        // assignTopicKeys already reassigned this topic's keys to the target;
+        // any keys left for the old conversation belong to other topics.
+        if (listTopicKeys(db, event.chat_id, oldId).length > 0) continue;
         forgetConversationBinding(db, oldId);
         replacedConversationIds.push(oldId);
       }
@@ -1046,8 +1051,9 @@ export async function ingest(event: LarkMessageEvent, ctx: IngestContext): Promi
       createdAt: nextCreatedAt,
     };
     if (!useThread) {
-      const replaced = replaceChatConversationBinding(db, binding);
-      putMemberBinding(db, event.chat_id, event.sender_id, memberId);
+      const replaced = replaceChatConversationBinding(db, binding, () => {
+        putMemberBinding(db, event.chat_id, event.sender_id, memberId);
+      });
       for (const oldId of replaced) ctx.onForgetBinding?.(oldId);
     } else {
       db.transaction(() => {

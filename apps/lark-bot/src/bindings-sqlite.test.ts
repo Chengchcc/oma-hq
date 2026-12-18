@@ -8,6 +8,7 @@ import {
   ensureTopicRoot,
   findConversationByTopicKey,
   getAccessRequest,
+  getCommentBinding,
   getConversationBinding,
   getMemberBinding,
   inboundExists,
@@ -15,6 +16,8 @@ import {
   listConversationBindings,
   newestConversationForChat,
   openBindings,
+  pruneFlatChatBindings,
+  putCommentBinding,
   putConversationBinding,
   putMemberBinding,
   rebindConversation,
@@ -185,6 +188,14 @@ describe("bindings-sqlite", () => {
       createdAt: 150,
     });
     rememberTopicKeys(db2, "oc_flat", "conv_old_1", ["om_old_key"], 100);
+    rememberTopicKeys(db2, "oc_other", "conv_old_1", ["om_cross_chat_key"], 100);
+    putCommentBinding(db2, {
+      conversationId: "conv_old_1",
+      fileToken: "file_token",
+      fileType: "doc",
+      commentId: "comment_1",
+      createdAt: 100,
+    });
 
     const replaced = replaceChatConversationBinding(db2, {
       conversationId: "conv_new",
@@ -203,9 +214,123 @@ describe("bindings-sqlite", () => {
     ).toEqual(["conv_new"]);
     expect(newestConversationForChat(db2, "oc_flat")).toBe("conv_new");
     expect(findConversationByTopicKey(db2, "oc_flat", "om_old_key")).toBeNull();
+    // Topic-key deletion is scoped to the replaced chat, and comment bindings are cleaned up.
+    expect(findConversationByTopicKey(db2, "oc_other", "om_cross_chat_key")).toBe("conv_old_1");
+    expect(getCommentBinding(db2, "conv_old_1")).toBeNull();
     // Another chat's binding is untouched.
     expect(getConversationBinding(db2, "conv_other_chat")?.larkChatId).toBe("oc_other");
     db2.close();
+  });
+
+  test("replaceChatConversationBinding rolls back the replacement when within throws", () => {
+    const db3 = openBindings("test-agent", `${testDir}-replace-tx`);
+    putConversationBinding(db3, {
+      conversationId: "conv_old",
+      larkChatId: "oc_flat_tx",
+      chatType: "group",
+      chatMode: "group",
+      createdAt: 100,
+    });
+
+    expect(() =>
+      replaceChatConversationBinding(
+        db3,
+        {
+          conversationId: "conv_new",
+          larkChatId: "oc_flat_tx",
+          chatType: "group",
+          chatMode: "group",
+          topicRootMessageId: null,
+          createdAt: 200,
+        },
+        () => {
+          throw new Error("member binding write failed");
+        },
+      ),
+    ).toThrow("member binding write failed");
+
+    expect(getConversationBinding(db3, "conv_old")).not.toBeNull();
+    expect(getConversationBinding(db3, "conv_new")).toBeNull();
+    expect(newestConversationForChat(db3, "oc_flat_tx")).toBe("conv_old");
+    db3.close();
+  });
+
+  test("pruneFlatChatBindings keeps the newest flat binding and leaves topic chats alone", () => {
+    const db4 = openBindings("test-agent", `${testDir}-prune`);
+    putConversationBinding(db4, {
+      conversationId: "conv_legacy_old",
+      larkChatId: "oc_legacy_flat",
+      chatType: "group",
+      chatMode: "group",
+      createdAt: 100,
+    });
+    putConversationBinding(db4, {
+      conversationId: "conv_legacy_mid",
+      larkChatId: "oc_legacy_flat",
+      chatType: "group",
+      chatMode: "group",
+      createdAt: 200,
+    });
+    putConversationBinding(db4, {
+      conversationId: "conv_legacy_new",
+      larkChatId: "oc_legacy_flat",
+      chatType: "group",
+      chatMode: "group",
+      createdAt: 300,
+    });
+    rememberTopicKeys(db4, "oc_legacy_flat", "conv_legacy_old", ["om_legacy_key"], 100);
+    // Topic chat and thread-mode group legitimately hold one conversation per topic.
+    putConversationBinding(db4, {
+      conversationId: "conv_topic_a",
+      larkChatId: "oc_legacy_topic",
+      chatType: "group",
+      chatMode: "topic",
+      topicRootMessageId: "om_topic_a",
+      createdAt: 100,
+    });
+    putConversationBinding(db4, {
+      conversationId: "conv_topic_b",
+      larkChatId: "oc_legacy_topic",
+      chatType: "group",
+      chatMode: "topic",
+      topicRootMessageId: "om_topic_b",
+      createdAt: 200,
+    });
+    putConversationBinding(db4, {
+      conversationId: "conv_thread_a",
+      larkChatId: "oc_legacy_thread",
+      chatType: "group",
+      chatMode: "group",
+      topicRootMessageId: "om_thread_a",
+      createdAt: 100,
+    });
+    putConversationBinding(db4, {
+      conversationId: "conv_thread_b",
+      larkChatId: "oc_legacy_thread",
+      chatType: "group",
+      chatMode: "group",
+      topicRootMessageId: "om_thread_b",
+      createdAt: 200,
+    });
+
+    const removed = pruneFlatChatBindings(db4);
+
+    expect(removed.sort()).toEqual(["conv_legacy_mid", "conv_legacy_old"]);
+    expect(
+      listConversationBindings(db4)
+        .filter((b) => b.larkChatId === "oc_legacy_flat")
+        .map((b) => b.conversationId),
+    ).toEqual(["conv_legacy_new"]);
+    expect(getConversationBinding(db4, "conv_legacy_old")).toBeNull();
+    expect(getConversationBinding(db4, "conv_legacy_mid")).toBeNull();
+    expect(findConversationByTopicKey(db4, "oc_legacy_flat", "om_legacy_key")).toBeNull();
+    expect(
+      listConversationBindings(db4).filter((b) => b.larkChatId === "oc_legacy_topic"),
+    ).toHaveLength(2);
+    expect(
+      listConversationBindings(db4).filter((b) => b.larkChatId === "oc_legacy_thread"),
+    ).toHaveLength(2);
+    db4.close();
   });
 
   test("rebindConversation moves the binding AND its topic keys", () => {

@@ -184,15 +184,44 @@ export function upsertConversationBinding(db: Database, binding: ConversationBin
     .run();
 }
 
+/** Drop one conversation's rows that live under a chat: its topic keys in that
+ *  chat, its comment binding (when that table exists) and its binding row. */
+function removeConversationRows(db: Database, larkChatId: string, conversationId: string): void {
+  d(db)
+    .delete(schema.topicBinding)
+    .where(
+      and(
+        eq(schema.topicBinding.larkChatId, larkChatId),
+        eq(schema.topicBinding.conversationId, conversationId),
+      ),
+    )
+    .run();
+  try {
+    d(db)
+      .delete(schema.commentBinding)
+      .where(eq(schema.commentBinding.conversationId, conversationId))
+      .run();
+  } catch {
+    /* minimal test DBs without comment_binding table */
+  }
+  d(db)
+    .delete(schema.conversationBinding)
+    .where(eq(schema.conversationBinding.conversationId, conversationId))
+    .run();
+}
+
 /** Replace the flat conversation binding for a chat (one chat = one inbound
  *  conversation). Every other conversation bound to the chat is dropped in the
- *  same transaction, together with its topic keys, and the removed conversation
- *  ids are returned so the caller can close their AHP watchers. This is the
- *  binding-layer guarantee behind "one group, one conversation": direct-mode
- *  routing never has to pick a winner by `created_at`. */
+ *  same transaction, together with its topic keys in this chat and its comment
+ *  binding, and the removed conversation ids are returned so the caller can
+ *  close their AHP watchers. `within` runs inside the same transaction so a
+ *  caller can persist accompanying rows (e.g. the member binding) atomically.
+ *  This is the binding-layer guarantee behind "one group, one conversation":
+ *  direct-mode routing never has to pick a winner by `created_at`. */
 export function replaceChatConversationBinding(
   db: Database,
   binding: ConversationBinding,
+  within?: () => void,
 ): string[] {
   return db.transaction(() => {
     const others = d(db)
@@ -203,17 +232,47 @@ export function replaceChatConversationBinding(
       .map((row) => row.conversationId)
       .filter((id) => id !== binding.conversationId);
     for (const conversationId of others) {
-      d(db)
-        .delete(schema.topicBinding)
-        .where(eq(schema.topicBinding.conversationId, conversationId))
-        .run();
-      d(db)
-        .delete(schema.conversationBinding)
-        .where(eq(schema.conversationBinding.conversationId, conversationId))
-        .run();
+      removeConversationRows(db, binding.larkChatId, conversationId);
     }
     upsertConversationBinding(db, binding);
+    within?.();
     return others;
+  })();
+}
+
+/** Startup reconciliation for databases created before the replacement rule:
+ *  a FLAT chat (p2p / direct group) may still hold several bindings. A chat is
+ *  treated as flat only when NONE of its bindings carries topic context
+ *  (`chat_mode = "topic"` or a topic root); topic chats and thread-mode groups
+ *  legitimately hold one conversation per topic and are left alone. Flat chats
+ *  keep the newest binding and drop older rows, their topic keys in that chat
+ *  and their comment bindings; the removed ids are returned so startup can
+ *  skip/close their AHP watchers. */
+export function pruneFlatChatBindings(db: Database): string[] {
+  return db.transaction(() => {
+    const rows = d(db).select().from(schema.conversationBinding).all().map(toConversationBinding);
+    const byChat = new Map<string, ConversationBinding[]>();
+    for (const row of rows) {
+      const list = byChat.get(row.larkChatId);
+      if (list) list.push(row);
+      else byChat.set(row.larkChatId, [row]);
+    }
+    const removed: string[] = [];
+    for (const [chatId, bindings] of byChat) {
+      if (bindings.length < 2) continue;
+      const topicRouted = bindings.some(
+        (b) => b.chatMode === "topic" || b.topicRootMessageId !== null,
+      );
+      if (topicRouted) continue;
+      const sorted = [...bindings].sort(
+        (a, b) => b.createdAt - a.createdAt || a.conversationId.localeCompare(b.conversationId),
+      );
+      for (const stale of sorted.slice(1)) {
+        removeConversationRows(db, chatId, stale.conversationId);
+        removed.push(stale.conversationId);
+      }
+    }
+    return removed;
   })();
 }
 

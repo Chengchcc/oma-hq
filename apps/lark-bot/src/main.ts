@@ -41,6 +41,7 @@ import {
   listConversationBindings,
   listNonTerminalRunCards,
   newestConversationForChat,
+  pruneFlatChatBindings,
   putCommentSubscription,
   putProposalCard,
   putWorkflowCard,
@@ -1076,6 +1077,12 @@ async function startRunCard(
  *  verification and channel.connect() succeed so aborted startups never leave
  *  orphan watchers mutating SQLite. */
 function startRestoredWatchers(): void {
+  // Legacy databases may predate the one-conversation-per-flat-chat rule:
+  // prune their duplicate flat bindings before starting watchers so an old
+  // conversation cannot resume pushing into the same group.
+  for (const staleId of pruneFlatChatBindings(state.db)) {
+    closeWatcher(staleId);
+  }
   for (const binding of listConversationBindings(state.db)) {
     ensureWatcher(binding.conversationId, binding.larkChatId);
   }

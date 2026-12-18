@@ -696,4 +696,95 @@ describe("ingest slash commands", () => {
       false,
     );
   });
+
+  test("topic /bind keeps the old conversation alive when it still owns another topic", async () => {
+    const db = makeDb();
+    putConversationBinding(db, {
+      conversationId: "conv_multi_old",
+      larkChatId: "oc_multi_topic",
+      chatType: "group",
+      chatMode: "topic",
+      topicRootMessageId: "om_t1_root",
+      createdAt: 1000,
+    });
+    rememberTopicKeys(
+      db,
+      "oc_multi_topic",
+      "conv_multi_old",
+      ["omt_t1", "om_t1_root", "omt_t2", "om_t2_root"],
+      1000,
+    );
+
+    const replies: Array<{ chatId: string; text: string; convId?: string }> = [];
+    const forgotten: string[] = [];
+    const seen = mockFetch([
+      AGENT_CFG,
+      { body: { conversationId: "conv_multi_new", agentId: "agent-slash", title: "新话题会话" } },
+      // Follow-up in the OTHER topic still routes to the old conversation
+      AGENT_CFG,
+      { body: { seq: 12, triggeredRuns: [] } },
+    ]);
+    const ctx = {
+      db,
+      selfAgentId: "agent-slash",
+      selfAgentName: "TestBot",
+      botDisplayName: "TestBot",
+      backendUrl: "http://localhost",
+      backendAuthToken: null,
+      profile: "test",
+      onForgetBinding: (id: string) => forgotten.push(id),
+      onCommandReply: async (chatId: string, text: string, convId?: string) => {
+        replies.push({ chatId, text, convId });
+      },
+    };
+
+    const bindRes = await ingest(
+      dmEvent({
+        event_id: "e_multi_bind",
+        message_id: "om_multi_bind",
+        chat_id: "oc_multi_topic",
+        chat_type: "group",
+        thread_id: "omt_t1",
+        root_id: "om_t1_root",
+        content: "@_user_1 /bind conv_multi_new",
+        mentions: [{ key: "@_user_1", name: "TestBot" }],
+      }),
+      ctx,
+    );
+
+    expect(bindRes.conversationId).toBe("conv_multi_new");
+    // The old conversation still owns topic 2, so its binding and watcher stay alive.
+    expect(forgotten).toEqual([]);
+    expect(getConversationBinding(db, "conv_multi_old")).not.toBeNull();
+    expect(findConversationByTopicKey(db, "oc_multi_topic", "omt_t1")).toBe("conv_multi_new");
+    expect(findConversationByTopicKey(db, "oc_multi_topic", "omt_t2")).toBe("conv_multi_old");
+    expect(
+      listConversationBindings(db)
+        .filter((b) => b.larkChatId === "oc_multi_topic")
+        .map((b) => b.conversationId)
+        .sort(),
+    ).toEqual(["conv_multi_new", "conv_multi_old"]);
+    expect(replies[0]?.text).not.toContain("已替换旧会话");
+
+    const follow = await ingest(
+      dmEvent({
+        event_id: "e_multi_follow_t2",
+        message_id: "om_multi_follow_t2",
+        chat_id: "oc_multi_topic",
+        chat_type: "group",
+        thread_id: "omt_t2",
+        root_id: "om_t2_root",
+        content: "@_user_1 另一个话题继续",
+        mentions: [{ key: "@_user_1", name: "TestBot" }],
+      }),
+      ctx,
+    );
+    expect(follow.conversationId).toBe("conv_multi_old");
+    expect(seen.some((r) => r.url.includes("/api/conversations/conv_multi_old/messages"))).toBe(
+      true,
+    );
+    expect(seen.some((r) => r.url.includes("/api/conversations/conv_multi_new/messages"))).toBe(
+      false,
+    );
+  });
 });
