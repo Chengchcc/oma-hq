@@ -185,6 +185,32 @@ export async function deliverChatState(
   deps: AhpDeliveryDeps,
 ): Promise<void> {
   const notifyMode = deps.getNotifyMode?.() ?? deps.notifyMode ?? "mirror";
+  if (notifyMode === "off") {
+    // `/unbind` mutes the session: no proactive output leaves the bot, including
+    // workflow system alerts and streaming active-turn text. Mark settled parts
+    // and alerts delivered silently so re-enabling never replays history.
+    for (const turn of state.turns) {
+      const systemAlert = extractActionableSystemAlert(turn);
+      if (systemAlert) {
+        record(deps, target, systemAlert.messageId, "done");
+      }
+      for (const part of turn.responseParts) {
+        if ((part.kind as string) === "systemNotification") {
+          handleContinuity(part, target, deps);
+        }
+      }
+      markPartsDeliveredSilently(turn.responseParts, target, deps.db);
+    }
+    if (state.activeTurn) {
+      for (const part of state.activeTurn.responseParts) {
+        if ((part.kind as string) === "systemNotification") {
+          handleContinuity(part, target, deps);
+        }
+      }
+    }
+    await deps.onChatState?.(state, target);
+    return;
+  }
   for (const turn of state.turns) {
     // High-priority workflow lifecycle alerts (human gates, adjudication, failures)
     // arrive as system ledger-only turns with empty responseParts — always deliver

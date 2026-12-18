@@ -9,7 +9,7 @@ import type { ConversationNotifyMode } from "./attention-policy.js";
 export type SlashCommand =
   | { kind: "new"; initialPrompt?: string }
   | { kind: "bind"; conversationId: string | null; notifyMode?: ConversationNotifyMode }
-  | { kind: "unbind"; conversationId: string | null }
+  | { kind: "unbind"; conversationId: string | null; invalidArgument?: boolean }
   | { kind: "notify_mode"; mode: ConversationNotifyMode | null }
   | { kind: "compact" }
   | { kind: "stop" }
@@ -129,10 +129,11 @@ export function parseSlashCommand(
   if (cleaned === "/unbind") return { kind: "unbind", conversationId: null };
   const unbindMatch = /^\/unbind\s+([\s\S]+)$/.exec(cleaned);
   if (unbindMatch?.[1]) {
-    return {
-      kind: "unbind",
-      conversationId: normalizeBindConversationId(unbindMatch[1].trim().split(/\s+/)[0] ?? ""),
-    };
+    const conversationId = normalizeBindConversationId(unbindMatch[1].trim().split(/\s+/)[0] ?? "");
+    if (!conversationId) {
+      return { kind: "unbind", conversationId: null, invalidArgument: true };
+    }
+    return { kind: "unbind", conversationId };
   }
 
   const newWithPrompt = /^\/new\s+([\s\S]+)$/.exec(cleaned);

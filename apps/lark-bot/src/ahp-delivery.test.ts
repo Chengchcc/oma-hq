@@ -349,6 +349,69 @@ describe("AHP delivery of produced images (#65 output direction)", () => {
     expect(sent2).toEqual([]);
   });
 
+  test("off mode suppresses system alerts and active turns without sending", async () => {
+    const sent: string[] = [];
+    const cards: string[] = [];
+    const offState: ChatState = {
+      resource: "ahp-chat:/c1",
+      title: "t",
+      status: 1 as never,
+      modifiedAt: new Date(0).toISOString(),
+      turns: [
+        {
+          id: "sys-off",
+          startedAt: new Date(0).toISOString(),
+          message: {
+            text: "【Workflow 等待人工确认】novel-chapter-pipeline（执行 ex_off，节点 author_review）",
+            origin: { kind: "user" as never },
+            _meta: { messageId: "msg:c1:system:off", authorAgentId: "system" },
+          } as never,
+          responseParts: [],
+        },
+        {
+          id: "settled-off",
+          startedAt: new Date(0).toISOString(),
+          message: { text: "settled", origin: { kind: "user" as never } },
+          responseParts: [
+            {
+              kind: "markdown",
+              id: "run-off:text:0",
+              content: "settled reply while muted",
+              _meta: { messageId: "run:run-off:assistant:0" },
+            },
+          ] as never,
+        },
+      ],
+      activeTurn: {
+        id: "run-live-off",
+        startedAt: new Date(0).toISOString(),
+        message: { text: "live", origin: { kind: "user" as never } },
+        responseParts: [
+          { kind: "markdown", content: "live chunk while muted", _meta: { messageId: "live-off" } },
+        ] as never,
+      },
+    };
+    const deps = {
+      db,
+      notifyMode: "off" as const,
+      onSendWorkflowAlert: async (_chat: string, text: string) => {
+        cards.push(text);
+        return true;
+      },
+      onSend: async (_chat: string, text: string) => {
+        sent.push(text);
+      },
+    };
+
+    await deliverChatState(offState, target, deps);
+
+    expect(cards).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(getMessageDelivery(db, "c1", "msg:c1:system:off", "chat-1")).not.toBeNull();
+    expect(getMessageDelivery(db, "c1", "run:run-off:assistant:0", "chat-1")).not.toBeNull();
+    expect(getMessageDelivery(db, "c1", "live-off", "chat-1")).toBeNull();
+  });
+
   test("prefers onSendWorkflowAlert card delivery and falls back to plain text if card fails", async () => {
     const cardTarget = { conversationId: "c1", larkChatId: "chat-card" };
     const alertState: ChatState = {

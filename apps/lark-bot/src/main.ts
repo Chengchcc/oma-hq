@@ -794,8 +794,8 @@ function ensureWatcher(
   const existing = watchers.get(conversationId);
   if (existing) {
     if (watcherChats.get(conversationId) === larkChatId) {
-      if (opts?.ephemeral) ephemeralWatchers.add(conversationId);
-      else ephemeralWatchers.delete(conversationId);
+      // A durable watcher stays durable; only promote ephemeral -> durable.
+      if (!opts?.ephemeral) ephemeralWatchers.delete(conversationId);
       return;
     }
     closeWatcher(conversationId);

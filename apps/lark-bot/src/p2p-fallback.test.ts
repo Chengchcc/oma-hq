@@ -126,9 +126,55 @@ describe("p2p fallback for unbound Web and workflow conversations", () => {
       proposalsSent: 0,
       proposalsUpdated: 0,
       ephemeralConversationIds: [],
-      ephemeralDesiredComplete: true,
+      ephemeralDesiredComplete: false,
     });
     expect(fetched).toBe(0);
+  });
+
+  test("never reports complete desired watchers when backend fails or no owner P2P recipient exists", async () => {
+    const baseDeps = {
+      backendUrl: "http://127.0.0.1:4100",
+      backendAuthToken: null,
+      selfAgentId: "default",
+      isFrontDesk: true,
+      isConversationBound: () => false,
+      hasRunCard: () => false,
+      ensureP2pWatcher: () => {
+        throw new Error("must not open watchers on failure");
+      },
+      startRunCard: () => {},
+      reconcileProposalCard: async () => "noop" as const,
+    };
+    const failingFetch = (async () => {
+      throw new Error("backend down");
+    }) as typeof fetch;
+
+    const noRecipientFailure = await syncUnboundConversationsToP2p({
+      ...baseDeps,
+      getDefaultP2pChatId: () => null,
+      fetchImpl: failingFetch,
+    });
+    expect(noRecipientFailure.ephemeralDesiredComplete).toBe(false);
+    expect(noRecipientFailure.ephemeralConversationIds).toEqual([]);
+
+    const recipientFailure = await syncUnboundConversationsToP2p({
+      ...baseDeps,
+      getDefaultP2pChatId: () => "oc_p2p_default",
+      fetchImpl: failingFetch,
+    });
+    expect(recipientFailure.ephemeralDesiredComplete).toBe(false);
+
+    const okFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/attention")) return jsonResponse({});
+      return jsonResponse([]);
+    }) as typeof fetch;
+    const noRecipientOk = await syncUnboundConversationsToP2p({
+      ...baseDeps,
+      getDefaultP2pChatId: () => null,
+      fetchImpl: okFetch,
+    });
+    expect(noRecipientOk.ephemeralDesiredComplete).toBe(false);
   });
 
   test("routes unbound awaitingYou approvals (self + workflow:* for front desk) and recent unbound Web chats to default P2P", async () => {

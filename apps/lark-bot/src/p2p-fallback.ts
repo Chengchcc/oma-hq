@@ -196,7 +196,7 @@ export async function syncUnboundConversationsToP2p(
       proposalsSent: 0,
       proposalsUpdated: 0,
       ephemeralConversationIds: [],
-      ephemeralDesiredComplete: true,
+      ephemeralDesiredComplete: false,
     };
   }
 
@@ -208,7 +208,9 @@ export async function syncUnboundConversationsToP2p(
   let unboundWatchersEnsured = 0;
   let proposalsSent = 0;
   let proposalsUpdated = 0;
-  let ephemeralDesiredComplete = true;
+  // Without a recipient we never observe the full desired set (the owner
+  // lookup may also have failed), so the caller must keep existing watchers.
+  let ephemeralDesiredComplete = p2pChatId !== null;
   const desiredEphemeral = new Set<string>();
   const ensureEphemeral = (conversationId: string, chatId: string) => {
     deps.ensureP2pWatcher(conversationId, chatId);
@@ -225,7 +227,7 @@ export async function syncUnboundConversationsToP2p(
     if (res.ok) {
       const parsed = AttentionResponseSchema.safeParse(await res.json().catch(() => null));
       if (!parsed.success) {
-        if (p2pChatId) ephemeralDesiredComplete = false;
+        ephemeralDesiredComplete = false;
         deps.log?.(`[lark-bot] p2p attention payload shape mismatch: ${parsed.error.message}`);
       } else {
         if (p2pChatId) {
@@ -264,11 +266,11 @@ export async function syncUnboundConversationsToP2p(
           }
         }
       }
-    } else if (p2pChatId) {
+    } else {
       ephemeralDesiredComplete = false;
     }
   } catch (err) {
-    if (p2pChatId) ephemeralDesiredComplete = false;
+    ephemeralDesiredComplete = false;
     deps.log?.(
       `[lark-bot] p2p attention sync failed: ${err instanceof Error ? err.message : String(err)}`,
     );

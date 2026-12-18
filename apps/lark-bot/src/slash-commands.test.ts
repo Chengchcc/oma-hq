@@ -143,6 +143,11 @@ describe("parseSlashCommand & stripLeadingMentions", () => {
       kind: "unbind",
       conversationId: "conv_web_42",
     });
+    expect(parseSlashCommand("/unbind ???")).toEqual({
+      kind: "unbind",
+      conversationId: null,
+      invalidArgument: true,
+    });
     expect(SLASH_HELP_TEXT).toContain("/unbind");
   });
 });
@@ -582,5 +587,133 @@ describe("ingest slash commands", () => {
     expect(bindRes.action).toBe("consumed");
     expect(getConversationBinding(db, "conv_unbind")?.larkChatId).toBe("oc_dm");
     expect(getConversationNotifyMode(db, "conv_unbind")).toBe("quiet");
+  });
+
+  test("/unbind with invalid arguments replies with usage and leaves bindings untouched", async () => {
+    const db = makeDb();
+    putConversationBinding(db, {
+      conversationId: "conv_invalid_arg",
+      larkChatId: "oc_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      topicRootMessageId: null,
+      createdAt: 1000,
+    });
+    setConversationNotifyMode(db, "conv_invalid_arg", "mirror");
+    const forgotten: string[] = [];
+    const replies: string[] = [];
+    mockFetch([AGENT_CFG]);
+    const res = await ingest(
+      dmEvent({ event_id: "e_bad_unbind", message_id: "m_bad_unbind", content: "/unbind ???" }),
+      {
+        db,
+        selfAgentId: "agent-slash",
+        selfAgentName: "TestBot",
+        botDisplayName: "TestBot",
+        backendUrl: "http://localhost",
+        backendAuthToken: null,
+        profile: "test",
+        onForgetBinding: (id: string) => forgotten.push(id),
+        onCommandReply: async (_chat: string, text: string) => {
+          replies.push(text);
+        },
+      },
+    );
+
+    expect(res.action).toBe("consumed");
+    expect(replies[0]).toContain("参数无效");
+    expect(forgotten).toEqual([]);
+    expect(getConversationBinding(db, "conv_invalid_arg")).not.toBeNull();
+    expect(getConversationNotifyMode(db, "conv_invalid_arg")).toBe("mirror");
+  });
+
+  test("/unbind <id> mutes an unbound session and rejects a session bound to another chat", async () => {
+    const db = makeDb();
+    putConversationBinding(db, {
+      conversationId: "conv_other_chat",
+      larkChatId: "oc_other",
+      chatType: "group",
+      chatMode: "group",
+      topicRootMessageId: null,
+      createdAt: 1000,
+    });
+    const forgotten: string[] = [];
+    const replies: string[] = [];
+    mockFetch([AGENT_CFG, AGENT_CFG]);
+    const ctx = {
+      db,
+      selfAgentId: "agent-slash",
+      selfAgentName: "TestBot",
+      botDisplayName: "TestBot",
+      backendUrl: "http://localhost",
+      backendAuthToken: null,
+      profile: "test",
+      onForgetBinding: (id: string) => forgotten.push(id),
+      onCommandReply: async (_chat: string, text: string) => {
+        replies.push(text);
+      },
+    };
+
+    const muteRes = await ingest(
+      dmEvent({
+        event_id: "e_mute_unbound",
+        message_id: "m_mute_unbound",
+        content: "/unbind conv_unbound_only",
+      }),
+      ctx,
+    );
+    expect(muteRes.conversationId).toBe("conv_unbound_only");
+    expect(getConversationNotifyMode(db, "conv_unbound_only")).toBe("off");
+    expect(forgotten).toEqual(["conv_unbound_only"]);
+    expect(replies[0]).toContain("未绑定");
+    expect(replies[0]).toContain("静音");
+
+    const crossRes = await ingest(
+      dmEvent({
+        event_id: "e_cross_unbind",
+        message_id: "m_cross_unbind",
+        content: "/unbind conv_other_chat",
+      }),
+      ctx,
+    );
+    expect(crossRes.action).toBe("consumed");
+    expect(getConversationBinding(db, "conv_other_chat")).not.toBeNull();
+    expect(getConversationNotifyMode(db, "conv_other_chat")).toBe("quiet");
+    expect(replies[1]).toContain("其他飞书对话");
+  });
+
+  test("/notify reports off as muted instead of mirror", async () => {
+    const db = makeDb();
+    putConversationBinding(db, {
+      conversationId: "conv_off_notify",
+      larkChatId: "oc_dm",
+      chatType: "p2p",
+      chatMode: "p2p",
+      topicRootMessageId: null,
+      createdAt: 1000,
+    });
+    setConversationNotifyMode(db, "conv_off_notify", "off");
+    const replies: string[] = [];
+    mockFetch([AGENT_CFG]);
+    const res = await ingest(
+      dmEvent({ event_id: "e_notify_off", message_id: "m_notify_off", content: "/notify" }),
+      {
+        db,
+        selfAgentId: "agent-slash",
+        selfAgentName: "TestBot",
+        botDisplayName: "TestBot",
+        backendUrl: "http://localhost",
+        backendAuthToken: null,
+        profile: "test",
+        onCommandReply: async (_chat: string, text: string) => {
+          replies.push(text);
+        },
+      },
+    );
+
+    expect(res.action).toBe("consumed");
+    expect(replies[0]).toContain("off");
+    expect(replies[0]).toContain("静音");
+    expect(replies[0]).not.toContain("镜像模式");
   });
 });
