@@ -110,8 +110,52 @@ export function redactAndTruncate(value: unknown, maxChars = 2048): string {
 
 const SKILL_PATH_RE = /(?:^|[/\\])([^/\\]+)[/\\]SKILL\.md$/i;
 
-/** Detect skills read during a run from canonical outcome messages (works across
- *  all ACP harnesses: oma, claude, pi, omp). */
+/** Tool names that load a skill by name rather than by path. A bare name or an
+ *  MCP-style `<server>__<name>` suffix both count, matching how graders compare
+ *  tool names. */
+function toolNameIs(name: string, expected: string): boolean {
+  return name === expected || name.endsWith(`__${expected}`);
+}
+
+/** The skill a single tool call loads, or null when it loads none.
+ *  Three shapes exist across harnesses:
+ *  - oma `skill_load` with `{ name }` (the progressive-skill tool);
+ *  - Claude Code `Skill` with `{ skill }` (older builds used `{ command }`);
+ *  - any file read whose path ends in `<skill>/SKILL.md`. */
+function skillOfToolUse(name: string, input: unknown): ActivatedSkill | null {
+  if (!input || typeof input !== "object") return null;
+  const rec = input as Record<string, unknown>;
+  if (toolNameIs(name, "skill_load") && typeof rec.name === "string" && rec.name.trim()) {
+    return { skillName: rec.name.trim(), path: "" };
+  }
+  if (toolNameIs(name, "Skill")) {
+    const skill =
+      typeof rec.skill === "string"
+        ? rec.skill
+        : typeof rec.command === "string"
+          ? rec.command
+          : "";
+    // Claude Code namespaces plugin skills as `<plugin>:<skill>`; the skill is the tail.
+    const tail = skill.trim().replace(/^\//, "").split(":").pop() ?? "";
+    if (tail) return { skillName: tail, path: "" };
+  }
+  const rawPath =
+    typeof rec.path === "string"
+      ? rec.path
+      : typeof rec.file_path === "string"
+        ? rec.file_path
+        : typeof rec.filePath === "string"
+          ? rec.filePath
+          : null;
+  if (!rawPath) return null;
+  const match = SKILL_PATH_RE.exec(rawPath.trim());
+  if (!match?.[1]) return null;
+  return { skillName: match[1], path: rawPath.trim() };
+}
+
+/** Detect skills loaded during a run from canonical outcome messages (works across
+ *  all ACP harnesses: oma, claude, pi, omp). One entry per skill; a path seen in
+ *  any call for that skill is kept so the trace can link to the file. */
 export function extractSkillsFromMessages(
   messages: readonly Message[] | undefined,
 ): ActivatedSkill[] {
@@ -120,24 +164,10 @@ export function extractSkillsFromMessages(
   for (const msg of messages) {
     for (const block of msg.blocks ?? []) {
       if (block.type !== "tool_use") continue;
-      const input = block.input;
-      if (!input || typeof input !== "object") continue;
-      const rec = input as Record<string, unknown>;
-      const rawPath =
-        typeof rec.path === "string"
-          ? rec.path
-          : typeof rec.file_path === "string"
-            ? rec.file_path
-            : typeof rec.filePath === "string"
-              ? rec.filePath
-              : null;
-      if (!rawPath) continue;
-      const match = SKILL_PATH_RE.exec(rawPath.trim());
-      if (!match?.[1]) continue;
-      const skillName = match[1];
-      if (!seen.has(skillName)) {
-        seen.set(skillName, { skillName, path: rawPath.trim() });
-      }
+      const skill = skillOfToolUse(block.name ?? "", block.input);
+      if (!skill) continue;
+      const prior = seen.get(skill.skillName);
+      if (!prior || (!prior.path && skill.path)) seen.set(skill.skillName, skill);
     }
   }
   return [...seen.values()];
