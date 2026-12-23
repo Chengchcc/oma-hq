@@ -130,8 +130,8 @@ export function buildGoldenSuiteFromTurns(input: {
 
   const suiteId = (input.existingSuite?.id ?? input.newSuiteId).trim();
   if (!suiteId) throw new Error("Suite ID is required");
-  const targetKind = input.existingSuite?.target.kind ?? input.targetKind;
-  const targetRef = (input.existingSuite?.target.ref ?? input.targetRef).trim();
+  const targetKind = input.existingSuite?.target?.kind ?? input.targetKind;
+  const targetRef = (input.existingSuite?.target?.ref ?? input.targetRef).trim();
   if (!targetRef) throw new Error("Target reference is required");
 
   const contains = splitCsv(input.expectedContains ?? "");
@@ -197,7 +197,7 @@ export function buildGoldenSuiteFromTurns(input: {
         id: input.existingSuite.id,
         name: input.existingSuite.name,
         description: input.existingSuite.description ?? "",
-        target: input.existingSuite.target,
+        ...(input.existingSuite.target ? { target: input.existingSuite.target } : {}),
         ...(input.existingSuite.defaultModel
           ? { defaultModel: input.existingSuite.defaultModel }
           : {}),

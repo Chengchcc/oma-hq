@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../../infra/sqlite/db.js";
 import { EvalSqliteStore } from "./adapter-sqlite.js";
-import { type EvalSuite, parseEvalSuite } from "./domain.js";
-import { gradeEvalTrial } from "./graders.js";
+import { type EvalCase, type EvalSuite, parseEvalSuite } from "./domain.js";
+import { gradeEvalTrial, type TrialObservation } from "./graders.js";
 import { type EvalMockAskSession, resolveEvalMockAsk } from "./mock-ask.js";
 import { createEvalService } from "./service.js";
 import { createFsEvalSuiteStore } from "./suite-store.js";
@@ -358,6 +358,14 @@ describe("ADR 0085 Evals & Feedback", () => {
     expect(run.status).toBe("completed");
     expect(run.summary?.passRate).toBe(1);
     expect(seenProposalIds).toEqual(["prop-123"]);
+
+    const run2 = await svc.startEvalRun("wf-gc", {
+      label: "live-check",
+      wait: true,
+    });
+    const wfDiff = svc.diffRuns(run.evalRunId, run2.evalRunId);
+    expect(wfDiff.cases[0]?.baselineWorkflowExecutionId).toBeTruthy();
+    expect(wfDiff.cases[0]?.candidateWorkflowExecutionId).toBeTruthy();
   });
 
   test("reconcileOrphanedRuns and cancelEvalRun settle zombie running rows with partial summary", () => {
@@ -1110,5 +1118,88 @@ describe("ADR 0085 Evals & Feedback", () => {
     expect(proposals[0]?.modelOverride).toBe("deepseek/deepseek-flash");
     expect(proposals[0]?.promptOverride).toContain("# Live SOUL");
     expect(proposals[0]?.promptOverride).toContain("run_diagnose");
+  });
+
+  test("skill_activated grader checks ERA trigger, version, and rejects failed loads", async () => {
+    const makeCase = (graders: EvalCase["graders"]): EvalCase => ({
+      id: "c-era",
+      name: "ERA skill check",
+      tags: [],
+      input: "organize wiki",
+      graders,
+    });
+    const baseObs: TrialObservation = {
+      input: "organize wiki",
+      outputText: "done",
+      status: "completed",
+      error: null,
+      activeDurationMs: 500,
+      toolCalls: 1,
+      inputTokens: 10,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      costUsd: 0.001,
+      skillsActivated: ["wiki_manage"],
+      skillSpans: [
+        {
+          name: "wiki_manage",
+          id: "builtin:wiki_manage",
+          version: "1.2.0+a1b2c3d4",
+          source: "builtin",
+          trigger: "model",
+          ok: true,
+        },
+        {
+          name: "broken_skill",
+          id: "local:broken_skill",
+          version: "deadbeef1234",
+          source: "local",
+          trigger: "model",
+          ok: false,
+        },
+      ],
+      tools: [],
+    };
+    const okMatch = await gradeEvalTrial(
+      makeCase([
+        {
+          type: "skill_activated",
+          skillName: "wiki_manage",
+          expected: true,
+          trigger: "model",
+          version: "1.2.0+a1b2c3d4",
+        },
+      ]),
+      baseObs,
+    );
+    expect(okMatch.passed).toBeTrue();
+
+    const wrongTrigger = await gradeEvalTrial(
+      makeCase([
+        {
+          type: "skill_activated",
+          skillName: "wiki_manage",
+          expected: true,
+          trigger: "user",
+        },
+      ]),
+      baseObs,
+    );
+    expect(wrongTrigger.passed).toBeFalse();
+    expect(wrongTrigger.graderResults[0]?.reason).toContain("model@1.2.0+a1b2c3d4");
+
+    // A failed skill load (`ok: false`) must NOT satisfy skill_activated.
+    const failedLoad = await gradeEvalTrial(
+      makeCase([
+        {
+          type: "skill_activated",
+          skillName: "broken_skill",
+          expected: true,
+          trigger: "model",
+        },
+      ]),
+      baseObs,
+    );
+    expect(failedLoad.passed).toBeFalse();
   });
 });

@@ -182,7 +182,7 @@ export function RunFeedbackBar({
               {fb.note && <span className="text-(--ink)">{fb.note}</span>}
               {fb.promotedSuiteId && (
                 <Link
-                  href={`/system/evals?suite=${encodeURIComponent(fb.promotedSuiteId)}`}
+                  href={`/evals/golden-sets?suite=${encodeURIComponent(fb.promotedSuiteId)}`}
                   className="text-(--primary) hover:underline"
                 >
                   → {fb.promotedSuiteId}/{fb.promotedCaseId}

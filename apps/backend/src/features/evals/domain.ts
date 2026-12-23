@@ -9,6 +9,10 @@ export const skillActivatedGraderSchema = z.object({
   skillName: z.string().min(1),
   /** Default true = skill MUST be activated; false = skill must NOT be activated. */
   expected: z.boolean().optional().default(true),
+  /** Optional ERA trigger assertion (user / rule / model / system). */
+  trigger: z.enum(["user", "rule", "model", "system"]).optional(),
+  /** Optional ERA skill version assertion (frontmatter version or content hash). */
+  version: z.string().min(1).optional(),
 });
 
 export const toolCalledGraderSchema = z.object({
@@ -54,6 +58,14 @@ export const llmJudgeGraderSchema = z.object({
   minScore: z.number().min(1).max(5).optional().default(4),
   modelId: z.string().optional(),
 });
+export const artifactProducedGraderSchema = z.object({
+  type: z.literal("artifact_produced"),
+  minCount: z.number().int().min(1).optional().default(1),
+  /** Optional MIME prefix match, e.g. "image/", "text/html", "text/markdown", "application/json". */
+  mimePrefix: z.string().min(1).optional(),
+  /** Optional case-insensitive regex matched against artifact filename. */
+  filenamePattern: z.string().min(1).optional(),
+});
 
 export const graderSpecSchema = z.discriminatedUnion("type", [
   skillActivatedGraderSchema,
@@ -63,6 +75,7 @@ export const graderSpecSchema = z.discriminatedUnion("type", [
   outputMatchGraderSchema,
   commandCheckGraderSchema,
   llmJudgeGraderSchema,
+  artifactProducedGraderSchema,
 ]);
 
 export type GraderSpec = z.infer<typeof graderSpecSchema>;
@@ -92,12 +105,62 @@ export const evalCaseFixtureSchema = z.object({
   /** Simulated human replies for `ask_question` in automated eval runs.
    *  Supports multi-turn clarify -> supply info -> dispatch chains. */
   mockAnswers: z.array(evalMockAnswerSchema).optional(),
+  /** Automatically resolve `waiting_human` gates in Workflow eval runs (default true unless
+   *  false or a grader expects `waiting_human`). Pass a JSON object to supply form answers. */
+  autoApproveHuman: z.union([z.boolean(), z.record(z.string(), z.unknown())]).optional(),
 });
+
+export const evalCaseLabelSchema = z.enum(["good", "bad", "redesign"]);
+export type EvalCaseLabel = z.infer<typeof evalCaseLabelSchema>;
+
+export const evalCaseHealthSchema = z.enum(["healthy", "degraded", "unhealthy"]);
+export type EvalCaseHealth = z.infer<typeof evalCaseHealthSchema>;
+
+export const evalDatasetKindSchema = z.enum(["conversation", "workflow"]);
+export type EvalDatasetKind = z.infer<typeof evalDatasetKindSchema>;
+export const evalCaseOriginSchema = z.enum(["generated", "session", "manual"]);
+export type EvalCaseOrigin = z.infer<typeof evalCaseOriginSchema>;
+
+export type EvalSkillMode = "with_skill" | "without_skill" | "natural";
+
+export interface EvalProducedArtifact {
+  readonly url: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly size: number;
+  readonly textPreview?: string;
+}
+
+export const evalCaseSourceRefSchema = z.object({
+  conversationId: z.string().min(1).optional(),
+  runId: z.string().min(1).optional(),
+  workflowExecutionId: z.string().min(1).optional(),
+  seq: z.number().int().nonnegative().optional(),
+  spanSummary: z
+    .object({
+      skills: z.array(z.string()).optional(),
+      tools: z.array(z.string()).optional(),
+      toolErrors: z.array(z.string()).optional(),
+    })
+    .optional(),
+});
+export type EvalCaseSourceRef = z.infer<typeof evalCaseSourceRefSchema>;
 
 export const evalCaseSchema = z.object({
   id: z.string().regex(EVAL_SUITE_ID_RE, "case id must match [A-Za-z0-9._-]+"),
   name: z.string().min(1),
   tags: z.array(z.string()).optional().default([]),
+  /** Golden Set curation verdict (good / bad / redesign). `redesign` cases are
+   *  excluded from default pass-rate denominators unless explicitly selected. */
+  label: evalCaseLabelSchema.optional(),
+  /** Semantic intent cluster assigned during triage import. */
+  intentGroup: z.string().min(1).optional(),
+  /** Conversation / execution health assessment recorded at import. */
+  health: evalCaseHealthSchema.optional(),
+  /** Provenance link back to the real conversation / run / workflow execution. */
+  sourceRef: evalCaseSourceRefSchema.optional(),
+  /** How this case entered the Golden Set (AI-generated from SKILL.md, curated from real session, or manual). */
+  origin: evalCaseOriginSchema.optional(),
   /** Natural-language message for `skill`/`agent` targets, or JSON object for `workflow`. */
   input: z.union([z.string().min(1), z.record(z.string(), z.unknown())]),
   fixture: evalCaseFixtureSchema.optional(),
@@ -122,7 +185,12 @@ export const evalSuiteSchema = z.object({
   id: z.string().regex(EVAL_SUITE_ID_RE, "suite id must match [A-Za-z0-9._-]+"),
   name: z.string().min(1),
   description: z.string().optional().default(""),
-  target: evalTargetSchema,
+  /** Compatibility axis for decoupled Golden Sets (`conversation` -> Skill/Persona,
+   *  `workflow` -> Workflow). Inferred from `target.kind` when omitted. */
+  datasetKind: evalDatasetKindSchema.optional(),
+  /** Optional default target. Omitted on decoupled Golden Sets that are reusable
+   *  across multiple Skills, Personas, or Workflows via `targetOverride` at run time. */
+  target: evalTargetSchema.optional(),
   defaultModel: z.string().optional(),
   defaultTrials: z.number().int().min(1).max(10).optional().default(1),
   budget: z
@@ -135,6 +203,40 @@ export const evalSuiteSchema = z.object({
 });
 
 export type EvalSuite = z.infer<typeof evalSuiteSchema>;
+
+/** Resolve the effective compatibility dataset kind for a suite / Golden Set. */
+export function effectiveDatasetKind(
+  suite: Pick<EvalSuite, "datasetKind" | "target">,
+): EvalDatasetKind {
+  if (suite.datasetKind) return suite.datasetKind;
+  return suite.target?.kind === "workflow" ? "workflow" : "conversation";
+}
+
+/** Resolve and validate the execution target for a suite run (supporting both
+ *  bound suites and decoupled Golden Sets invoked with `targetOverride`). */
+export function resolveEvalTarget(
+  suite: Pick<EvalSuite, "id" | "datasetKind" | "target">,
+  override?: EvalTarget | null,
+): EvalTarget {
+  const target = override ?? suite.target;
+  if (!target) {
+    throw new Error(
+      `Golden Set "${suite.id}" has no default target; provide targetOverride (skill / workflow / agent) when starting a run`,
+    );
+  }
+  const kind = effectiveDatasetKind(suite);
+  if (kind === "workflow" && target.kind !== "workflow") {
+    throw new Error(
+      `Workflow Golden Set "${suite.id}" can only evaluate workflow targets (received "${target.kind}")`,
+    );
+  }
+  if (kind === "conversation" && target.kind === "workflow") {
+    throw new Error(
+      `Conversation Golden Set "${suite.id}" can only evaluate skill or persona targets (received "workflow")`,
+    );
+  }
+  return target;
+}
 
 export function parseEvalSuite(raw: unknown): EvalSuite {
   const parsed = evalSuiteSchema.parse(raw);
@@ -173,8 +275,10 @@ export interface EvalRunSummary {
   readonly cacheHitRate: number | null;
   readonly p50DurationMs: number | null;
   readonly p95DurationMs: number | null;
+  /** ERA version fingerprint observed on the evaluated target at run time
+   *  (persona/SOUL hash, skill version, or workflow definition hash). */
+  readonly targetVersion?: string | null;
 }
-
 export type EvalRunStatus = "running" | "completed" | "failed" | "cancelled" | "budget_stopped";
 
 export interface EvalRunRow {
@@ -187,6 +291,7 @@ export interface EvalRunRow {
   readonly modelRef: string | null;
   readonly promptOverride: string | null;
   readonly reasoningEffort: string | null;
+  readonly skillMode: EvalSkillMode | null;
   readonly status: EvalRunStatus;
   readonly trials: number;
   readonly concurrency: number;
@@ -216,6 +321,8 @@ export interface EvalCaseResultRow {
   readonly passed: boolean;
   readonly score: number;
   readonly graderResults: GraderOutcome[];
+  readonly outputText: string | null;
+  readonly artifacts: EvalProducedArtifact[];
   readonly activeDurationMs: number | null;
   readonly toolCalls: number;
   readonly inputTokens: number;
@@ -314,8 +421,14 @@ export interface EvalCaseDiffItem {
   readonly candidatePassRate: number | null;
   readonly baselineRunId: string | null;
   readonly candidateRunId: string | null;
+  readonly baselineWorkflowExecutionId: string | null;
+  readonly candidateWorkflowExecutionId: string | null;
   readonly baselineAvgDurationMs: number | null;
   readonly candidateAvgDurationMs: number | null;
+  readonly baselineOutputPreview: string | null;
+  readonly candidateOutputPreview: string | null;
+  readonly baselineArtifacts: EvalProducedArtifact[];
+  readonly candidateArtifacts: EvalProducedArtifact[];
   readonly baselineCostUsd: number;
   readonly candidateCostUsd: number;
 }
@@ -393,8 +506,14 @@ export function diffEvalRuns(
       candidatePassRate: cRate,
       baselineRunId: bRows?.[0]?.runId ?? null,
       candidateRunId: cRows?.[0]?.runId ?? null,
+      baselineWorkflowExecutionId: bRows?.[0]?.workflowExecutionId ?? null,
+      candidateWorkflowExecutionId: cRows?.[0]?.workflowExecutionId ?? null,
       baselineAvgDurationMs: avgDurOf(bRows),
       candidateAvgDurationMs: avgDurOf(cRows),
+      baselineOutputPreview: bRows?.[0]?.outputText ? bRows[0].outputText.slice(0, 600) : null,
+      candidateOutputPreview: cRows?.[0]?.outputText ? cRows[0].outputText.slice(0, 600) : null,
+      baselineArtifacts: bRows?.[0]?.artifacts ?? [],
+      candidateArtifacts: cRows?.[0]?.artifacts ?? [],
       baselineCostUsd: costOf(bRows),
       candidateCostUsd: costOf(cRows),
     });

@@ -12,7 +12,7 @@ import {
   Wand2,
 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -94,6 +94,25 @@ export function EvalDiagnosisCard({
     onError: (err) =>
       toast.error(err instanceof Error ? err.message : t("Failed to run diagnosis")),
   });
+
+  // Auto-load zero-cost heuristic failure attribution when opening a completed run with failures.
+  useEffect(() => {
+    if (run.status !== "completed") return;
+    if (!run.summary || run.summary.passedTrials >= run.summary.totalTrials) return;
+    if (diagnosisState?.evalRunId === run.evalRunId) return;
+    let cancelled = false;
+    api
+      .diagnoseEvalRun(run.evalRunId, { useAi: false })
+      .then((data) => {
+        if (!cancelled) setDiagnosisState({ evalRunId: run.evalRunId, data });
+      })
+      .catch(() => {
+        // Non-fatal: user can still click AI diagnose manually.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [run.evalRunId, run.status, run.summary, diagnosisState?.evalRunId]);
 
   const autoTuneMutation = useMutation({
     mutationFn: () =>

@@ -67,6 +67,13 @@ export function evalRunDiffQuery(baseline: string, candidate: string) {
   });
 }
 
+export function evalSkillSourceQuery(skillName: string) {
+  return queryOptions({
+    queryKey: ["evals", "skill-source", skillName] as const,
+    queryFn: () => api.getEvalSkillSource(skillName),
+  });
+}
+
 export function useEvalSuites() {
   return useQuery(evalSuitesQuery());
 }

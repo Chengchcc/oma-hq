@@ -930,6 +930,7 @@ export const evalRun = sqliteTable(
     modelRef: text("model_ref"),
     promptOverride: text("prompt_override"),
     reasoningEffort: text("reasoning_effort"),
+    skillMode: text("skill_mode"), // with_skill | without_skill | natural
     status: text().notNull().default("running"), // running | completed | failed | cancelled | budget_stopped
     trials: integer().notNull().default(1),
     concurrency: integer().notNull().default(2),
@@ -962,6 +963,8 @@ export const evalCaseResult = sqliteTable(
     passed: integer().notNull().default(0), // 0 | 1
     score: text().notNull().default("0"), // 0..1 decimal string
     graderResultsJson: text("grader_results_json").notNull().default("[]"),
+    outputText: text("output_text"),
+    artifactsJson: text("artifacts_json"),
     activeDurationMs: integer("active_duration_ms", { mode: "number" }),
     toolCalls: integer("tool_calls").notNull().default(0),
     inputTokens: integer("input_tokens").notNull().default(0),

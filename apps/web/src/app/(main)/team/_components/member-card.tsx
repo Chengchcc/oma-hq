@@ -1,8 +1,10 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { FlaskConical } from "lucide-react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { RoleAvatar, type RoleKind, roleKindOf } from "@/components/ui/role-avatar";
 import { agentSkillPacksQuery } from "@/features/skill-packs/queries";
 import type { AgentRow } from "@/lib/api";
@@ -133,6 +135,13 @@ export function MemberCard({
         <Button variant="outline" size="sm" onClick={onEdit}>
           {t("Edit settings")}
         </Button>
+        <Link
+          href={`/evals/personas?ref=${encodeURIComponent(agent.id)}`}
+          className={buttonVariants({ variant: "outline", size: "sm" })}
+        >
+          <FlaskConical className="size-3.5" />
+          {t("Eval")}
+        </Link>
         <Button
           variant="ghost"
           size="sm"

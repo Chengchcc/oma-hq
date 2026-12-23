@@ -5,7 +5,12 @@ import { FlaskConical, Play, Plus, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { createEvalHref, type EvalTargetKind } from "@/features/ops/eval-form";
+import {
+  createEvalHref,
+  type EvalTargetKind,
+  evalKindHref,
+  evalSuiteHref,
+} from "@/features/ops/eval-form";
 import { evalKeys, useEvalSuites } from "@/features/ops/eval-queries";
 import { extractAgentProposalKnobs, proposalGateLabel } from "@/features/proposals/eval-gate";
 import { pendingProposalsQuery } from "@/features/proposals/queries";
@@ -68,7 +73,7 @@ export function TargetEvalStrip({
   });
 
   const matching = (suitesQuery.data?.suites ?? []).filter(
-    (s) => s.target.kind === targetKind && (targetRef ? s.target.ref === targetRef : true),
+    (s) => s.target?.kind === targetKind && (targetRef ? s.target?.ref === targetRef : true),
   );
   const primary = matching[0];
   const latestSummary = primary?.latestRun?.summary ?? null;
@@ -85,14 +90,16 @@ export function TargetEvalStrip({
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-(--hairline) bg-(--panel) px-4 py-2.5">
       <div className="flex min-w-0 items-center gap-2 font-mono text-[11px]">
         <FlaskConical className="size-3.5 shrink-0 text-(--primary)" />
-        {matching.length === 0 ? (
+        {suitesQuery.isPending ? (
+          <span className="text-(--faint)">{t("Loading…")}</span>
+        ) : matching.length === 0 ? (
           <span className="text-(--mute)">{t("No linked eval suite yet.")}</span>
         ) : (
           <span className="truncate text-(--ink-strong)">
             {matching.length === 1 && primary
               ? primary.name
               : t("{count} linked eval suite(s)", { count: matching.length })}
-            {passSummary ? ` · ${t("Latest pass rate")}: ${passSummary}` : ""}
+            {passSummary ? ` · ${t("Latest pass rate")}: ${passSummary}` : ` · ${t("Not run yet")}`}
           </span>
         )}
       </div>
@@ -146,7 +153,7 @@ export function TargetEvalStrip({
               {t("Run regression")}
             </Button>
             <Link
-              href={`/system/evals?suite=${encodeURIComponent(primary.id)}`}
+              href={evalSuiteHref(primary.id, targetKind)}
               className={buttonVariants({ variant: "ghost", size: "sm" })}
             >
               {t("Open evals")}
@@ -159,7 +166,7 @@ export function TargetEvalStrip({
               {t("Create eval")}
             </Link>
             <Link
-              href={`/system/evals?kind=${encodeURIComponent(targetKind)}`}
+              href={evalKindHref(targetKind, targetRef)}
               className={buttonVariants({ variant: "ghost", size: "sm" })}
             >
               {t("Open evals")}

@@ -1,7 +1,8 @@
 "use client";
 
 import { useQueries } from "@tanstack/react-query";
-import { Package } from "lucide-react";
+import { FlaskConical, Package } from "lucide-react";
+import Link from "next/link";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { type AskPaRequest, AskPaSheet } from "@/components/AskPaSheet";
@@ -13,7 +14,7 @@ import { PackFileSearch } from "@/components/PackFileSearch";
 import { PackFileViewer } from "@/components/PackFileViewer";
 import { Page, PageBody, PageHeader } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import {
@@ -746,6 +747,13 @@ export default function SkillPacksPage() {
         subtitle="See which skills a pack holds, open its description and files, then decide who uses it."
         actions={
           <>
+            <Link
+              href="/evals/skills"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <FlaskConical className="size-3.5" />
+              {t("Skill Evals")}
+            </Link>
             <Button variant="violet" onClick={() => setAsk(askRequest)}>
               {t("Ask the PA")}
             </Button>

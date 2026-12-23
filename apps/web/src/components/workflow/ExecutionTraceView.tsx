@@ -3,11 +3,20 @@
 import { budgetGateSchema } from "@chengchenccc/api-contract";
 import type { AskQuestionInput } from "@chengchenccc/message";
 import { toEditorGraph, type WorkflowDefinition } from "@chengchenccc/workflow";
-import { ArrowRightLeft, ExternalLink, Loader2, MessageSquare, RotateCcw } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Activity,
+  ArrowRightLeft,
+  ExternalLink,
+  Loader2,
+  MessageSquare,
+  RotateCcw,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { EraSpanTreePanel } from "@/components/ops/EraSpanTreePanel";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -20,6 +29,14 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { workflowExecutionSpansQuery } from "@/features/ops/queries";
 import { api } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { AskQuestionCard } from "./AskQuestionCard";
@@ -113,6 +130,8 @@ export function ExecutionTraceView({
 }) {
   const router = useRouter();
   const { confirm, dialog: confirmDialog } = useConfirm();
+  const [eraSheetOpen, setEraSheetOpen] = useState(false);
+  const eraSpansQuery = useQuery(workflowExecutionSpansQuery(execution.executionId));
   const [index, setIndex] = useState(Math.max(0, events.length - 1));
   const followTail = useRef<"following" | "scrubbed">("following");
   const [liveEvents, setLiveEvents] = useState<TraceEvent[]>(events);
@@ -395,6 +414,15 @@ export function ExecutionTraceView({
           </BreadcrumbList>
         </Breadcrumb>
         <span className="ml-auto flex items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => setEraSheetOpen(true)}>
+            <Activity className="size-3.5" />
+            {t("ERA Spans")}
+            {eraSpansQuery.data && (
+              <span className="font-mono text-[10px] text-(--mute)">
+                ({eraSpansQuery.data.spans.length})
+              </span>
+            )}
+          </Button>
           {["running", "waiting_human"].includes(execution.status) && (
             <Button
               variant="destructive"
@@ -881,6 +909,33 @@ export function ExecutionTraceView({
           );
         })()}
 
+      <Sheet open={eraSheetOpen} onOpenChange={setEraSheetOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-[min(780px,94vw)] max-w-none flex-col overflow-hidden p-0"
+        >
+          <SheetHeader className="border-b border-(--hairline) pr-12">
+            <SheetTitle className="text-base">{t("Workflow ERA Spans")}</SheetTitle>
+            <SheetDescription className="font-mono text-[11px]">
+              {execution.workflowId} · {execution.executionId}
+            </SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            {eraSpansQuery.isPending ? (
+              <div className="flex items-center gap-2 text-xs text-(--mute)">
+                <Loader2 className="size-3.5 animate-spin" />
+                {t("Loading…")}
+              </div>
+            ) : eraSpansQuery.data ? (
+              <EraSpanTreePanel bundle={eraSpansQuery.data} />
+            ) : (
+              <div className="text-xs text-(--mute)">
+                {t("No ERA spans projected for this execution.")}
+              </div>
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
       {confirmDialog}
     </div>
   );

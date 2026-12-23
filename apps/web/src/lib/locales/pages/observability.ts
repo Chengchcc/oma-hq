@@ -451,4 +451,20 @@ export const observabilityZh: Record<string, string> = {
   "No stronger candidate knobs found: {summary}": "未发现更优候选旋钮：{summary}",
   "(Rejected: {reason})": "（未采纳：{reason}）",
   "Test pending proposal": "验证待审提案",
+
+  // ADR 0087: ERA telemetry spans & version stats
+  "ERA spans": "ERA Span 树",
+  "{count} spans": "{count} 个 Span",
+  "Recommended coverage: {pct}": "推荐字段覆盖率：{pct}",
+  "{count} required missing": "缺失 {count} 个必填字段",
+  "No ERA spans projected for this run.": "本次运行未投影出 ERA Span。",
+  "ERA coverage: {persona}/{runs} runs with persona version · {spans} skill spans ({loads} tool loads)":
+    "ERA 覆盖率：{persona}/{runs} 次运行含人设版本 · {spans} 个 Skill Span（{loads} 次工具加载）",
+  "Skill versions (ERA)": "Skill 版本对比（ERA）",
+  "Persona versions (ERA)": "人设版本对比（ERA）",
+  "Workflow versions (ERA)": "Workflow 版本对比（ERA）",
+  Version: "版本",
+  "Solo success": "单独加载成功率",
+  Subfiles: "附属文件读取",
+  "({count} err)": "（{count} 次失败）",
 };

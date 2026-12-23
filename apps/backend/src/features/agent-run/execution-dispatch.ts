@@ -1,5 +1,5 @@
 import { resolveModelAlias } from "@chengchenccc/ai";
-import type { Message } from "@chengchenccc/message";
+import { extractText, type Message } from "@chengchenccc/message";
 import { DomainError } from "../../infra/domain-errors.js";
 import { projectAgentContext } from "../agent-context/projection.js";
 import { buildHistoryTools } from "../product-tools/manifest.js";
@@ -220,6 +220,9 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
     // .mcp.json (forged product-tools server, run-token exfil) never mounts.
     const mcpBridge =
       (await deps.rewriteWorkspaceBridge?.(run.agentId, workspace.root)) ?? undefined;
+    // ADR 0087: the persona version must be read before the child starts;
+    // telemetry is best-effort and never blocks the run.
+    if (deps.recordRunSpanMeta) await deps.recordRunSpanMeta(run).catch(() => {});
     // Hydrate artifact-backed image blocks on demand (e.g. direct URL sends or replays).
     let hydratedInput = input;
     if (deps.hydrateImageUrl && Array.isArray(input.message.blocks)) {
@@ -354,7 +357,15 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
 
   /** Terminal handling for one outcome: completed -> atomic Product commit;
    *  failed/aborted/timeout -> terminal Run without an assistant message. */
-  async function settleOutcome(run: AgentRun, outcome: BackendRunOutcome): Promise<void> {
+  async function settleOutcome(
+    run: AgentRun,
+    outcome: BackendRunOutcome,
+    inputText: string,
+  ): Promise<void> {
+    // ADR 0087: one ERA skill span fact per skill load (identity + trigger).
+    if (deps.recordSkillSpans) {
+      await deps.recordSkillSpans(run, outcome, inputText).catch(() => {});
+    }
     // ADR 0085 D2: record every skill read during this run (across all ACP harnesses).
     if (deps.observeRunEvent && outcome.messages && outcome.messages.length > 0) {
       for (const sk of extractSkillsFromMessages(outcome.messages)) {
@@ -487,7 +498,7 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
           stage.name = "settle_outcome";
           const settled = await outcome;
           debugLog("agent-run", `outcome runId=${runId} status=${settled.status}`);
-          await settleOutcome(run, settled);
+          await settleOutcome(run, settled, extractText(claimed.input.message));
         }
         // Drain the transient event stream (bounded) so subscribers observe
         // the final events before the run's subscriber set closes.

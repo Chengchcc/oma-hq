@@ -18,6 +18,7 @@ function makeRun(overrides: Partial<EvalRunRow>): EvalRunRow {
     modelRef: "gpt-5",
     promptOverride: null,
     reasoningEffort: null,
+    skillMode: null,
     trials: 1,
     concurrency: 2,
     maxTotalCostUsd: null,

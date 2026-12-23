@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { type ReactNode, useState } from "react";
+import { EraSpanTreePanel } from "@/components/ops/EraSpanTreePanel";
 import { fmtUsage } from "@/components/ops/format";
 import { Note, PanelCell, PanelRow, PanelTable, StatusBadge } from "@/components/ops/kit";
 import { RunDiagnosisCard } from "@/components/ops/RunDiagnosisCard";
@@ -17,7 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAgentList } from "@/features/agents/hooks";
 import { classifyAuthorization } from "@/features/ops/authority-ledger";
 import { useAgentRunDetail, useAgentRuns } from "@/features/ops/hooks";
-import { runEventsQuery, runTraceQuery } from "@/features/ops/queries";
+import { runEventsQuery, runSpansQuery, runTraceQuery } from "@/features/ops/queries";
 import { api } from "@/lib/api";
 import { formatDurationMs } from "@/lib/duration";
 import { t } from "@/lib/i18n";
@@ -106,8 +107,10 @@ export default function SystemRunDetailPage() {
   const agentName = (agentId: string) => agents?.find((a) => a.id === agentId)?.name ?? agentId;
   const events = useQuery({ ...runEventsQuery(run?.runId ?? ""), enabled: run !== undefined });
   const traceQuery = useQuery({ ...runTraceQuery(run?.runId ?? ""), enabled: run !== undefined });
+  const spansQuery = useQuery({ ...runSpansQuery(run?.runId ?? ""), enabled: run !== undefined });
   const log = (events.data?.events ?? []) as RunEvent[];
   const trace = traceQuery.data;
+  const eraSpans = spansQuery.data;
 
   const back = from ? (
     <Link href={from} className="text-(--primary) hover:underline">
@@ -187,6 +190,7 @@ export default function SystemRunDetailPage() {
         </div>
 
         {trace && <TraceTreePanel trace={trace} agentName={agentName} />}
+        {eraSpans && <EraSpanTreePanel bundle={eraSpans} />}
 
         <Panel
           title={t("Phases")}

@@ -51,6 +51,8 @@ export type McpServerRow = ApiReturn<typeof api.listMcpServers>["mcpServers"][nu
 export type PendingInput = ApiReturn<typeof api.listConversationInputs>["inputs"][number];
 export type TelemetrySummary = ApiReturn<typeof api.getTelemetrySummary>;
 export type RunTraceBundle = ApiReturn<typeof api.getRunTrace>;
+export type EraSpanBundle = ApiReturn<typeof api.getRunSpans>;
+export type EraStats = ApiReturn<typeof api.getEraStats>;
 export type EvalSuiteRow = ApiReturn<typeof api.listEvalSuites>["suites"][number];
 export type EvalRunRow = ApiReturn<typeof api.listEvalRuns>["runs"][number];
 export type EvalRunDetail = ApiReturn<typeof api.getEvalRun>;
@@ -58,6 +60,11 @@ export type EvalRunDiff = ApiReturn<typeof api.diffEvalRuns>;
 export type EvalDiagnosisResponse = ApiReturn<typeof api.diagnoseEvalRun>;
 export type EvalKnobRecipeRow = EvalDiagnosisResponse["recipes"][number];
 export type SynthesizedEvalCaseResponse = ApiReturn<typeof api.synthesizeEvalCase>;
+export type TriageImportResponse = ApiReturn<typeof api.triageImportEval>;
+export type TriageItemRow = TriageImportResponse["items"][number];
+export type BatchSynthesisResponse = ApiReturn<typeof api.synthesizeEvalBatch>;
+export type GeneratedSkillCasesResponse = ApiReturn<typeof api.generateSkillCases>;
+export type EvalSkillSourceResponse = ApiReturn<typeof api.getEvalSkillSource>;
 export type AutoTuneResponse = ApiReturn<typeof api.autoTuneEvalRun>;
 export type ForkComparisonResponse = ApiReturn<typeof api.getForkComparison>;
 export type RunDiagnosisResponse = ApiReturn<typeof api.diagnoseRun>;
@@ -319,6 +326,20 @@ export const api = {
   getRunTelemetry: (runId: string) =>
     unwrap(client.api["agent-runs"]({ runId }).telemetry.get({ query: {} })),
   getRunTrace: (runId: string) => unwrap(client.api["agent-runs"]({ runId }).trace.get()),
+  getRunSpans: (runId: string) => unwrap(client.api["agent-runs"]({ runId }).spans.get()),
+  getWorkflowExecutionSpans: (executionId: string) =>
+    unwrap(client.api["workflow-executions"]({ executionId }).spans.get()),
+  getEraStats: (params?: { since?: number; scope?: "production" | "eval" | "all" }) =>
+    unwrap(
+      client.api.ops["era-stats"].get({
+        query: params
+          ? {
+              since: params.since != null ? String(params.since) : undefined,
+              scope: params.scope,
+            }
+          : {},
+      }),
+    ),
   diagnoseRun: (runId: string, body?: { useAi?: boolean }) =>
     unwrap(client.api["agent-runs"]({ runId }).diagnose.post(body ?? {})),
   getTelemetryDigest: (params?: { since?: number; scope?: "production" | "eval" | "all" }) =>
@@ -344,9 +365,16 @@ export const api = {
     suiteId: string,
     body?: {
       label?: string;
+      targetOverride?: {
+        kind: "skill" | "workflow" | "agent";
+        ref: string;
+        agentId?: string;
+      };
+      intentGroups?: string[];
       modelOverride?: string;
       promptOverride?: string;
       reasoningEffort?: "none" | "low" | "high" | "max";
+      skillMode?: "with_skill" | "without_skill" | "natural";
       proposalId?: string;
       trials?: number;
       concurrency?: number;
@@ -391,6 +419,36 @@ export const api = {
     suiteId?: string;
     useAi?: boolean;
   }) => unwrap(client.api["eval-suites"]["synthesize-case"].post(body)),
+  triageImportEval: (body: {
+    source: "agent" | "conversation" | "workflow";
+    agentId?: string;
+    recentConversations?: number;
+    conversationIds?: string[];
+    conversationId?: string;
+    workflowId?: string;
+    sinceMs?: number;
+    untilMs?: number;
+    useAi?: boolean;
+  }) => unwrap(client.api["eval-suites"]["triage-import"].post(body)),
+  synthesizeEvalBatch: (body: {
+    datasetKind: "conversation" | "workflow";
+    sourceConversationId?: string;
+    items: Array<{
+      item: Record<string, unknown>;
+      label: "good" | "bad" | "redesign";
+      note?: string;
+      includeSpanGraders?: boolean;
+    }>;
+    useAi?: boolean;
+  }) => unwrap(client.api["eval-suites"]["synthesize-batch"].post(body)),
+  generateSkillCases: (body: {
+    skillName: string;
+    count?: number;
+    hint?: string;
+    useAi?: boolean;
+  }) => unwrap(client.api["eval-suites"]["generate-skill-cases"].post(body)),
+  getEvalSkillSource: (skillName: string) =>
+    unwrap(client.api["eval-skills"]({ skillName }).source.get()),
   getForkComparison: (conversationId: string) =>
     unwrap(client.api.conversations({ id: conversationId })["fork-comparison"].get()),
   proposeForkKnobs: (conversationId: string) =>

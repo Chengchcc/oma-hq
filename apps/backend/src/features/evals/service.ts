@@ -5,26 +5,47 @@ import { dirname, join } from "node:path";
 import type { AiJsonAdvisor } from "../../infra/ai-advisor.js";
 import { NotFoundError, ValidationError } from "../../infra/domain-errors.js";
 import { GOLDEN_INTENT_CASES } from "../product-tools/golden-intent.cases.js";
+import type { EraSpanStore } from "../runtime-ops/index.js";
 import type { EvalSqliteStore } from "./adapter-sqlite.js";
 import { diagnoseEvalRun, type EvalDiagnosis, type EvalKnobRecipe } from "./diagnose.js";
 import {
   diffEvalRuns,
   type EvalCase,
   type EvalCaseResultRow,
+  type EvalDatasetKind,
   type EvalRunDiff,
   type EvalRunRow,
   type EvalRunStatus,
+  type EvalSkillMode,
   type EvalSuite,
+  type EvalTarget,
   type GraderSpec,
   graderSpecSchema,
   type RunFeedbackRow,
+  resolveEvalTarget,
   summarizeEvalResults,
 } from "./domain.js";
 import type { FeedbackRequirementAction } from "./feedback-closure.js";
 import { type GraderRuntimeDeps, gradeEvalTrial, type TrialObservation } from "./graders.js";
+import {
+  type GeneratedSkillCasesResponse,
+  generateSkillCasesWithAdvisor,
+  type ResolvedSkillSource,
+} from "./skill-eval.js";
 import type { EvalSuiteCommitInfo, EvalSuiteStore } from "./suite-store.js";
 import { type SynthesizedEvalCase, synthesizeEvalCase } from "./synthesize.js";
-
+import {
+  type BatchSynthesisItemInput,
+  type BatchSynthesisResponse,
+  type ExtractedSource,
+  extractAgentTriageSource,
+  extractConversationTriageSource,
+  extractWorkflowTriageSource,
+  synthesizeBatchWithAdvisor,
+  type TriageImportResponse,
+  type TriageProgressEvent,
+  triageImportWithAdvisor,
+} from "./triage-import.js";
 export type AutoTuneGoal = "pass_rate" | "cost" | "latency" | "balanced";
 
 export interface AutoTuneCandidateOutcome {
@@ -101,6 +122,7 @@ export interface EvalExecutionHooks {
     modelOverride?: string;
     promptOverride?: string;
     reasoningEffort?: "none" | "low" | "high" | "max";
+    skillMode?: EvalSkillMode;
     workDir?: string;
   }) => Promise<EvalCaseExecutionResult>;
   /** Execute a `workflow` eval case trial through the real Workflow engine
@@ -132,10 +154,14 @@ export interface EvalServiceDeps {
   readonly sqliteStore: EvalSqliteStore;
   readonly ulid: () => string;
   readonly execution: EvalExecutionHooks;
+  readonly eraSpanStore?: EraSpanStore;
   readonly diagnoseHooks?: {
     readonly getLiveSoul?: (agentId: string) => Promise<string | null>;
     readonly listAvailableModels?: () => Promise<readonly string[]>;
     readonly advisor?: AiJsonAdvisor | null;
+  };
+  readonly skillSourceHooks?: {
+    readonly getSkillSource?: (skillName: string) => Promise<ResolvedSkillSource | null>;
   };
   readonly autoTuneHooks?: {
     /** File a durable `agent_config` proposal for a verified winning Auto-Tune candidate. */
@@ -423,9 +449,44 @@ export function createEvalService(deps: EvalServiceDeps) {
     return { workDir: dir, cleanup: baseCleanup };
   }
 
+  function extractObservedTargetVersion(
+    target: EvalTarget,
+    trialResults: readonly EvalCaseResultRow[],
+  ): string | null {
+    if (!deps.eraSpanStore) return null;
+    for (const tr of trialResults) {
+      if (target.kind === "workflow" && tr.workflowExecutionId) {
+        const spans =
+          deps.eraSpanStore.getWorkflowExecutionSpans(tr.workflowExecutionId)?.spans ?? [];
+        const wfSpan = spans.find((s) => s.tags.span_type === "workflow");
+        const v = wfSpan?.tags["workflow.version"];
+        if (typeof v === "string" && v) return v;
+      }
+      if (tr.runId) {
+        const spans = deps.eraSpanStore.getRunSpans(tr.runId)?.spans ?? [];
+        if (target.kind === "agent") {
+          const agentSpan = spans.find((s) => s.tags.span_type === "agent");
+          const v = agentSpan?.tags["agent.version"];
+          if (typeof v === "string" && v) return v;
+        }
+        if (target.kind === "skill") {
+          const skillSpan = spans.find(
+            (s) =>
+              s.tags.span_type === "skill" &&
+              (s.tags.span_name === target.ref || s.tags["skill.id"] === target.ref),
+          );
+          const v = skillSpan?.tags["skill.version"];
+          if (typeof v === "string" && v) return v;
+        }
+      }
+    }
+    return null;
+  }
+
   async function executeEvalRun(
     evalRunId: string,
     suite: EvalSuite,
+    resolvedTarget: EvalTarget,
     casesToRun: readonly EvalCase[],
     opts: {
       trials: number;
@@ -434,9 +495,11 @@ export function createEvalService(deps: EvalServiceDeps) {
       modelOverride?: string;
       promptOverride?: string;
       reasoningEffort?: "none" | "low" | "high" | "max";
+      skillMode?: EvalSkillMode;
       proposalId?: string;
     },
   ): Promise<EvalRunRow> {
+    const effectiveSuite: EvalSuite = { ...suite, target: resolvedTarget };
     const workItems: Array<{ evalCase: EvalCase; trialIndex: number }> = [];
     for (const evalCase of casesToRun) {
       const k = evalCase.trials ?? opts.trials;
@@ -465,10 +528,10 @@ export function createEvalService(deps: EvalServiceDeps) {
         const { workDir, cleanup } = await prepareWorkDir(evalRunId, item.evalCase);
         try {
           const execRes =
-            suite.target.kind === "workflow"
+            resolvedTarget.kind === "workflow"
               ? await execution.runWorkflowCase({
                   evalRunId,
-                  suite,
+                  suite: effectiveSuite,
                   evalCase: item.evalCase,
                   trialIndex: item.trialIndex,
                   modelOverride: opts.modelOverride ?? suite.defaultModel,
@@ -477,15 +540,15 @@ export function createEvalService(deps: EvalServiceDeps) {
                 })
               : await execution.runAgentCase({
                   evalRunId,
-                  suite,
+                  suite: effectiveSuite,
                   evalCase: item.evalCase,
                   trialIndex: item.trialIndex,
                   modelOverride: opts.modelOverride ?? suite.defaultModel,
                   promptOverride: opts.promptOverride,
                   reasoningEffort: opts.reasoningEffort,
+                  skillMode: opts.skillMode,
                   workDir,
                 });
-
           const obs: TrialObservation = {
             ...execRes.observation,
             ...(workDir ? { workDir } : {}),
@@ -502,6 +565,8 @@ export function createEvalService(deps: EvalServiceDeps) {
             passed: graded.passed,
             score: graded.score,
             graderResults: graded.graderResults,
+            outputText: obs.outputText,
+            artifacts: obs.artifacts,
             activeDurationMs: obs.activeDurationMs,
             toolCalls: obs.toolCalls,
             inputTokens: obs.inputTokens,
@@ -547,7 +612,11 @@ export function createEvalService(deps: EvalServiceDeps) {
         : "completed";
     cancelledRuns.delete(evalRunId);
 
-    const summary = summarizeEvalResults(results);
+    const targetVersion = extractObservedTargetVersion(resolvedTarget, results);
+    const summary = {
+      ...summarizeEvalResults(results),
+      ...(targetVersion ? { targetVersion } : {}),
+    };
     return (
       sqliteStore.finishEvalRun({
         evalRunId,
@@ -635,9 +704,12 @@ export function createEvalService(deps: EvalServiceDeps) {
       suiteId: string,
       opts?: {
         label?: string;
+        targetOverride?: EvalTarget;
+        intentGroups?: readonly string[];
         modelOverride?: string;
         promptOverride?: string;
         reasoningEffort?: "none" | "low" | "high" | "max";
+        skillMode?: EvalSkillMode;
         proposalId?: string;
         trials?: number;
         concurrency?: number;
@@ -651,6 +723,13 @@ export function createEvalService(deps: EvalServiceDeps) {
       const suite = suiteStore.readParsed(suiteId);
       if (!suite) throw new NotFoundError("EvalSuite", suiteId);
 
+      let resolvedTarget: EvalTarget;
+      try {
+        resolvedTarget = resolveEvalTarget(suite, opts?.targetOverride);
+      } catch (err) {
+        throw new ValidationError(err instanceof Error ? err.message : String(err));
+      }
+
       let selectedCaseIds: Set<string> | null = opts?.caseIds?.length
         ? new Set(opts.caseIds)
         : null;
@@ -663,9 +742,15 @@ export function createEvalService(deps: EvalServiceDeps) {
         selectedCaseIds = failedIds;
       }
 
-      const casesToRun = selectedCaseIds
+      const intentFilter = opts?.intentGroups?.length ? new Set(opts.intentGroups) : null;
+      let casesToRun = selectedCaseIds
         ? suite.cases.filter((c) => selectedCaseIds!.has(c.id))
-        : suite.cases;
+        : suite.cases.filter((c) => c.label !== "redesign");
+      if (intentFilter) {
+        casesToRun = casesToRun.filter((c) =>
+          Boolean(c.intentGroup && intentFilter.has(c.intentGroup)),
+        );
+      }
       if (casesToRun.length === 0) {
         throw new ValidationError("No matching cases found in suite");
       }
@@ -690,23 +775,25 @@ export function createEvalService(deps: EvalServiceDeps) {
         suiteId: suite.id,
         suiteCommit: suiteStore.headCommit(suite.id),
         label: opts?.label ?? null,
-        targetKind: suite.target.kind,
-        targetRef: suite.target.ref,
+        targetKind: resolvedTarget.kind,
+        targetRef: resolvedTarget.ref,
         modelRef: opts?.modelOverride ?? suite.defaultModel ?? null,
         promptOverride: cleanPromptOverride ?? null,
         reasoningEffort: opts?.reasoningEffort ?? null,
+        skillMode: resolvedTarget.kind === "skill" ? (opts?.skillMode ?? "with_skill") : null,
         trials,
         concurrency,
         maxTotalCostUsd,
       });
 
-      const task = executeEvalRun(evalRunId, suite, casesToRun, {
+      const task = executeEvalRun(evalRunId, suite, resolvedTarget, casesToRun, {
         trials,
         concurrency,
         maxTotalCostUsd,
         modelOverride: opts?.modelOverride,
         promptOverride: cleanPromptOverride,
         reasoningEffort: opts?.reasoningEffort,
+        skillMode: resolvedTarget.kind === "skill" ? (opts?.skillMode ?? "with_skill") : undefined,
         proposalId: opts?.proposalId,
       }).finally(() => {
         inflightRuns.delete(evalRunId);
@@ -783,7 +870,7 @@ export function createEvalService(deps: EvalServiceDeps) {
         run.targetKind === "agent"
           ? run.targetRef
           : run.targetKind === "skill"
-            ? (suite?.target.agentId ?? null)
+            ? (suite?.target?.agentId ?? null)
             : null;
       const [liveSoul, availableModels] = await Promise.all([
         agentId && deps.diagnoseHooks?.getLiveSoul
@@ -897,7 +984,7 @@ export function createEvalService(deps: EvalServiceDeps) {
           winner: null,
           proposalId: null,
           targetAgentId:
-            baseline.targetKind === "agent" ? baseline.targetRef : (suite.target.agentId ?? null),
+            baseline.targetKind === "agent" ? baseline.targetRef : (suite.target?.agentId ?? null),
         };
       }
 
@@ -911,6 +998,7 @@ export function createEvalService(deps: EvalServiceDeps) {
 
         const candidateRun = await this.startEvalRun(baseline.suiteId, {
           label: `[auto-tune] ${recipe.label}`,
+          targetOverride: { kind: baseline.targetKind, ref: baseline.targetRef },
           modelOverride: recipe.modelOverride,
           reasoningEffort: recipe.reasoningEffort,
           promptOverride: recipe.promptOverride,
@@ -944,7 +1032,7 @@ export function createEvalService(deps: EvalServiceDeps) {
       }
 
       const targetAgentId =
-        baseline.targetKind === "agent" ? baseline.targetRef : (suite.target.agentId ?? null);
+        baseline.targetKind === "agent" ? baseline.targetRef : (suite.target?.agentId ?? null);
 
       if (!best) {
         return {
@@ -1098,8 +1186,8 @@ export function createEvalService(deps: EvalServiceDeps) {
       const existingSuites = suiteStore.listSuites().map((s) => ({
         id: s.id,
         name: s.name,
-        targetKind: s.target.kind,
-        targetRef: s.target.ref,
+        targetKind: s.target?.kind ?? "agent",
+        targetRef: s.target?.ref ?? "",
       }));
       return synthesizeEvalCase(
         {
@@ -1119,6 +1207,84 @@ export function createEvalService(deps: EvalServiceDeps) {
           useAi: input.useAi,
         },
       );
+    },
+
+    /** Import a time-windowed conversation or workflow execution history with its
+     *  Skill/Tool ERA spans and traces, then run LLM Judge intent grouping +
+     *  health triage + Good/Bad/Redesign/Drop recommendations. */
+    async triageImport(input: {
+      source: "agent" | "conversation" | "workflow";
+      agentId?: string;
+      recentConversations?: number;
+      conversationIds?: readonly string[];
+      conversationId?: string;
+      workflowId?: string;
+      sinceMs?: number;
+      untilMs?: number;
+      useAi?: boolean;
+      onProgress?: (ev: TriageProgressEvent) => void;
+    }): Promise<TriageImportResponse> {
+      let extracted: ExtractedSource;
+      try {
+        if (input.source === "agent") {
+          if (!input.agentId?.trim()) {
+            throw new ValidationError("agentId is required for agent import");
+          }
+          extracted = extractAgentTriageSource(db, deps.eraSpanStore, {
+            agentId: input.agentId.trim(),
+            recentConversations: input.recentConversations,
+            conversationIds: input.conversationIds,
+            sinceMs: input.sinceMs,
+            untilMs: input.untilMs,
+          });
+        } else if (input.source === "conversation") {
+          if (!input.conversationId?.trim()) {
+            throw new ValidationError("conversationId is required for conversation import");
+          }
+          extracted = extractConversationTriageSource(db, deps.eraSpanStore, {
+            conversationId: input.conversationId.trim(),
+            sinceMs: input.sinceMs,
+            untilMs: input.untilMs,
+          });
+        } else {
+          if (!input.workflowId?.trim()) {
+            throw new ValidationError("workflowId is required for workflow import");
+          }
+          extracted = extractWorkflowTriageSource(db, deps.eraSpanStore, {
+            workflowId: input.workflowId.trim(),
+            sinceMs: input.sinceMs,
+            untilMs: input.untilMs,
+          });
+        }
+      } catch (err) {
+        if (err instanceof ValidationError || err instanceof NotFoundError) throw err;
+        throw new NotFoundError(
+          input.source === "conversation"
+            ? "Conversation"
+            : input.source === "agent"
+              ? "Agent"
+              : "Workflow",
+          input.conversationId ?? input.agentId ?? input.workflowId ?? "",
+        );
+      }
+      return triageImportWithAdvisor(extracted, deps.diagnoseHooks?.advisor ?? null, {
+        useAi: input.useAi,
+        onProgress: input.onProgress,
+      });
+    },
+
+    /** Batch-synthesize Golden Set EvalCases from human-labeled triage items
+     *  (Good / Bad / Redesign) using AI Judge + deterministic span graders. */
+    async synthesizeBatch(input: {
+      datasetKind: EvalDatasetKind;
+      sourceConversationId?: string;
+      items: readonly BatchSynthesisItemInput[];
+      useAi?: boolean;
+    }): Promise<BatchSynthesisResponse> {
+      if (!input.items.length) {
+        throw new ValidationError("Select at least one labeled item to synthesize");
+      }
+      return synthesizeBatchWithAdvisor(input, deps.diagnoseHooks?.advisor ?? null);
     },
 
     /** Compare a Rewind & Replay forked conversation against its original branch
@@ -1459,12 +1625,13 @@ export function createEvalService(deps: EvalServiceDeps) {
         if (!caseInput) caseInput = runCtx.userInput;
 
         if (graders.length === 0) {
-          // Check if any skill was activated in this run.
+          // Check if any skill was activated in this run (prefer ERA skill_span, fallback to legacy skill_activated).
           const skillRow = db
             .query(
-              `SELECT json_extract(data, '$.skillName') AS skillName
+              `SELECT COALESCE(json_extract(data, '$.name'), json_extract(data, '$.skillName')) AS skillName
                  FROM agent_run_event
-                WHERE run_id = ? AND type = 'skill_activated'
+                WHERE run_id = ? AND type IN ('skill_span', 'skill_activated')
+                ORDER BY CASE type WHEN 'skill_span' THEN 0 ELSE 1 END, seq ASC
                 LIMIT 1`,
             )
             .get(input.runId) as { skillName: string | null } | null;
@@ -1552,6 +1719,34 @@ export function createEvalService(deps: EvalServiceDeps) {
           : null;
 
       return { suite: saved.suite, commit: saved.commit, case: newCase, feedback };
+    },
+
+    async getSkillSource(skillName: string): Promise<ResolvedSkillSource | null> {
+      if (!deps.skillSourceHooks?.getSkillSource) return null;
+      return deps.skillSourceHooks.getSkillSource(skillName);
+    },
+
+    async generateSkillCases(input: {
+      skillName: string;
+      count?: number;
+      hint?: string;
+      useAi?: boolean;
+    }): Promise<GeneratedSkillCasesResponse> {
+      const name = input.skillName.trim();
+      if (!name) throw new ValidationError("skillName is required");
+      const skillSource = deps.skillSourceHooks?.getSkillSource
+        ? await deps.skillSourceHooks.getSkillSource(name)
+        : null;
+      return generateSkillCasesWithAdvisor(
+        {
+          skillName: name,
+          skillSource,
+          count: input.count,
+          hint: input.hint,
+          useAi: input.useAi,
+        },
+        deps.diagnoseHooks?.advisor ?? null,
+      );
     },
   };
 }

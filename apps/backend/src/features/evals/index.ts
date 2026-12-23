@@ -13,18 +13,27 @@ export {
   type EvalActualModelRef,
   type EvalCase,
   type EvalCaseDiffItem,
+  type EvalCaseHealth,
+  type EvalCaseLabel,
+  type EvalCaseOrigin,
   type EvalCaseResultRow,
+  type EvalCaseSourceRef,
+  type EvalDatasetKind,
   type EvalMockAnswer,
+  type EvalProducedArtifact,
   type EvalRunDiff,
   type EvalRunRow,
   type EvalRunStatus,
   type EvalRunSummary,
+  type EvalSkillMode,
   type EvalSuite,
   type EvalTarget,
+  effectiveDatasetKind,
   type GraderOutcome,
   type GraderSpec,
   parseEvalSuite,
   type RunFeedbackRow,
+  resolveEvalTarget,
   summarizeEvalResults,
 } from "./domain.js";
 export {
@@ -59,6 +68,14 @@ export {
   type ForkComparisonSummary,
 } from "./service.js";
 export {
+  buildSkillEvalSystemPrompt,
+  collectProducedArtifacts,
+  type GeneratedSkillCasesResponse,
+  generateSkillCasesWithAdvisor,
+  type ResolvedSkillSource,
+  resolveSkillSource,
+} from "./skill-eval.js";
+export {
   createFsEvalSuiteStore,
   type EvalSuiteCommitInfo,
   type EvalSuiteHistoryEntry,
@@ -71,3 +88,18 @@ export {
   synthesizeCaseHeuristically,
   synthesizeEvalCase,
 } from "./synthesize.js";
+export {
+  type BatchSynthesisItemInput,
+  type BatchSynthesisResponse,
+  extractConversationTriageSource,
+  extractWorkflowTriageSource,
+  synthesizeBatchWithAdvisor,
+  type TriageChildRunFact,
+  type TriageImportResponse,
+  type TriageIntentGroup,
+  type TriageItem,
+  type TriageRecommendation,
+  type TriageSkillFact,
+  type TriageToolFact,
+  triageImportWithAdvisor,
+} from "./triage-import.js";

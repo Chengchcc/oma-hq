@@ -1,6 +1,15 @@
 "use client";
 
-import { ArrowRight, ArrowUpRight, Play, Plus, Sparkles, Trash2, Workflow } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  FlaskConical,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+  Workflow,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
@@ -8,7 +17,7 @@ import { toast } from "sonner";
 import { StatusBadge } from "@/components/ops/kit";
 import { Page, PageBody, PageHeader } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import {
@@ -182,6 +191,13 @@ function WorkflowCardView({
           <ArrowRight />
         </Link>
         <span className="flex-1" />
+        <Link
+          href={`/evals/workflows?ref=${encodeURIComponent(card.row.workflowId)}`}
+          className={buttonVariants({ variant: "outline", size: "sm" })}
+        >
+          <FlaskConical className="size-3.5" />
+          {t("Eval")}
+        </Link>
         <Button size="sm" variant="outline" onClick={() => onRun(card)}>
           <Play />
           {t("Run")}
@@ -289,10 +305,19 @@ export function WorkflowList({
         title="Workflows"
         description="Understand a flow and its last runs before opening it. Only Edit workflow opens the editor."
         actions={
-          <Button onClick={() => setSheet("open")}>
-            <Plus />
-            {t("New workflow")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/evals/workflows"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <FlaskConical className="size-3.5" />
+              {t("Workflow Evals")}
+            </Link>
+            <Button onClick={() => setSheet("open")}>
+              <Plus />
+              {t("New workflow")}
+            </Button>
+          </div>
         }
       />
       <PageBody className="space-y-5">

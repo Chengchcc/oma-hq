@@ -44,6 +44,7 @@ import {
 } from "@/features/ops/hooks";
 import type { AgentRunRow, SurfaceRow, SystemMetricsRow } from "@/features/ops/ops-types";
 import {
+  eraStatsQuery,
   type OpsWindow,
   type TelemetryScope,
   telemetryDigestQuery,
@@ -192,6 +193,7 @@ export default function SystemPage() {
     }),
   );
   const digestQuery = useQuery(telemetryDigestQuery({ window: range, scope }));
+  const eraStats = useQuery(eraStatsQuery({ window: range, scope }));
   const metrics = useSystemMetrics();
   const { data: agents } = useAgentList();
 
@@ -252,17 +254,10 @@ export default function SystemPage() {
         kicker={t("Observability")}
         title={t("Observability")}
         description={t(
-          "See what happened, and where the evidence ends: runs, processes and usage from the backend's own telemetry. It reads no conversation runtime and proves no connection state.",
+          "Runtime statistics, execution traces, processes and usage from the backend's own telemetry.",
         )}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href="/system/evals"
-              className={buttonVariants({ variant: "outline", size: "sm" })}
-            >
-              <FlaskConical />
-              {t("Evals")}
-            </Link>
             <Link
               href="/system/authority"
               className={buttonVariants({ variant: "outline", size: "sm" })}
@@ -345,7 +340,7 @@ export default function SystemPage() {
                   {t("Ask PA to diagnose / tune")}
                 </Link>
                 <Link
-                  href="/system/evals"
+                  href="/evals/golden-sets"
                   className={buttonVariants({ size: "sm", variant: "ghost" })}
                 >
                   <FlaskConical className="size-3.5" />
@@ -533,7 +528,9 @@ export default function SystemPage() {
           </QueryState>
         )}
 
-        {tab === "tools" && <ToolsSkillsPanel telemetry={telemetry} />}
+        {tab === "tools" && (
+          <ToolsSkillsPanel telemetry={telemetry} eraStats={eraStats} agentName={agentName} />
+        )}
 
         {tab === "usage" && (
           <UsageTables telemetry={telemetry} agentName={agentName} range={range} />

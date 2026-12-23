@@ -91,7 +91,7 @@ export function EvalExperimentsTrendChart({
 
   // Coordinate space for the P95 Latency Bar SVG
   const maxP95Sec = Math.max(10, ...points.map((p) => p.p95Sec));
-  const niceMaxSec = Math.ceil(maxP95Sec / 10) * 10;
+  const niceMaxSec = Math.ceil((maxP95Sec * 1.15) / 10) * 10;
   const ySec = (sec: number) => padT + (1 - Math.max(0, sec) / niceMaxSec) * plotH;
   const slotW = plotW / points.length;
   const barW = Math.min(44, Math.max(12, slotW * 0.48));
@@ -192,21 +192,16 @@ export function EvalExperimentsTrendChart({
                     {`${c.p.name}: ${c.p.passRatePct}% (${c.p.passedTrials}/${c.p.totalTrials}) · ${t("Avg score")} ${c.p.avgScorePct}%`}
                   </title>
                 </circle>
-                {(points.length <= 6 ||
-                  idx === 0 ||
-                  idx === points.length - 1 ||
-                  idx % 2 === 0) && (
-                  <text
-                    x={c.x}
-                    y={H - 8}
-                    textAnchor={idx === 0 ? "start" : idx === points.length - 1 ? "end" : "middle"}
-                    fill={isSelected ? "var(--ink-strong)" : "var(--mute)"}
-                    fontSize="10"
-                    fontFamily="var(--font-mono, monospace)"
-                  >
-                    {c.p.name}
-                  </text>
-                )}
+                <text
+                  x={c.x}
+                  y={H - 8}
+                  textAnchor={idx === 0 ? "start" : idx === points.length - 1 ? "end" : "middle"}
+                  fill={isSelected ? "var(--ink-strong)" : "var(--mute)"}
+                  fontSize="10"
+                  fontFamily="var(--font-mono, monospace)"
+                >
+                  {points.length <= 4 ? c.p.name : `#${idx + 1}`}
+                </text>
               </g>
             );
           })}
@@ -298,21 +293,16 @@ export function EvalExperimentsTrendChart({
                 >
                   {p.p95Sec}s
                 </text>
-                {(points.length <= 6 ||
-                  idx === 0 ||
-                  idx === points.length - 1 ||
-                  idx % 2 === 0) && (
-                  <text
-                    x={cx}
-                    y={H - 8}
-                    textAnchor="middle"
-                    fill={isSelected ? "var(--ink-strong)" : "var(--mute)"}
-                    fontSize="10"
-                    fontFamily="var(--font-mono, monospace)"
-                  >
-                    {p.name}
-                  </text>
-                )}
+                <text
+                  x={cx}
+                  y={H - 8}
+                  textAnchor="middle"
+                  fill={isSelected ? "var(--ink-strong)" : "var(--mute)"}
+                  fontSize="10"
+                  fontFamily="var(--font-mono, monospace)"
+                >
+                  {points.length <= 4 ? p.name : `#${idx + 1}`}
+                </text>
               </g>
             );
           })}

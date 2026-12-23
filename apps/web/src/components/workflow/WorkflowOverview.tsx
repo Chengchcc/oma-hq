@@ -1,7 +1,7 @@
 "use client";
 
 import { type EditorGraph, toEditorGraph, type WorkflowNode } from "@chengchenccc/workflow";
-import { ArrowLeft, Code2, Pencil, Play } from "lucide-react";
+import { ArrowLeft, Code2, FlaskConical, Pencil, Play } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
@@ -9,7 +9,7 @@ import { Note, PanelCell, PanelRow, PanelTable } from "@/components/ops/kit";
 import { TargetEvalStrip } from "@/components/ops/TargetEvalStrip";
 import { Page, PageBody, PageHeader } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { SubTabs } from "@/components/ui/polish";
 import { definitionFacts } from "@/features/workflow/definition-facts";
 import { clearWorkflowDraft, readWorkflowDraft } from "@/features/workflow/draft-storage";
@@ -149,6 +149,13 @@ export function WorkflowOverview({ workflowId, raw, row, initialTab }: WorkflowO
         description={workflowDescription(card) || undefined}
         actions={
           <>
+            <Link
+              href={`/evals/workflows?ref=${encodeURIComponent(workflowId)}`}
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <FlaskConical className="size-3.5" />
+              {t("Eval")}
+            </Link>
             <Button size="sm" variant="outline" onClick={() => setRunSheet("open")}>
               <Play />
               {t("Run")}

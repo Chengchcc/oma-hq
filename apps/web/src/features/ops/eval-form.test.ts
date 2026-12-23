@@ -3,6 +3,8 @@ import type { EvalSuiteRow } from "@/lib/api";
 import {
   buildDefaultSuiteForm,
   createEvalHref,
+  evalKindHref,
+  evalSuiteHref,
   formToSuitePayload,
   slugifySuiteId,
   suiteToForm,
@@ -16,15 +18,18 @@ describe("eval-form helpers", () => {
     expect(slugifySuiteId("agent", "default")).toBe("agent-default");
   });
 
-  test("createEvalHref and targetDomainHref keep domain links bidirectional", () => {
+  test("createEvalHref, evalKindHref, evalSuiteHref and targetDomainHref keep domain links bidirectional", () => {
     expect(createEvalHref({ kind: "skill", ref: "refactor", name: "Refactor" })).toBe(
-      "/system/evals?new=1&kind=skill&ref=refactor&name=Refactor",
+      "/evals/golden-sets?new=1&kind=skill&ref=refactor&name=Refactor",
     );
+    expect(evalKindHref("skill", "refactor")).toBe("/evals/skills?ref=refactor");
+    expect(evalKindHref("workflow")).toBe("/evals/workflows");
+    expect(evalKindHref("agent", "default")).toBe("/evals/personas?ref=default");
+    expect(evalSuiteHref("s1", "agent")).toBe("/evals/personas?suite=s1");
     expect(targetDomainHref("workflow", "artifact-gc")).toBe("/workflows/artifact-gc");
     expect(targetDomainHref("agent", "coder-1")).toBe("/team/coder-1");
     expect(targetDomainHref("skill", "refactor")).toBe("/team/skills");
   });
-
   test("buildDefaultSuiteForm -> formToSuitePayload produces valid skill and workflow payloads", () => {
     const skillForm = buildDefaultSuiteForm({
       kind: "skill",

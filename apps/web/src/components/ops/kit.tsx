@@ -80,8 +80,23 @@ export function PanelTable({
   );
 }
 
-export function PanelRow({ children, className }: { children: ReactNode; className?: string }) {
-  return <tr className={cn(ROW_CLASS, className)}>{children}</tr>;
+export function PanelRow({
+  children,
+  className,
+  onClick,
+}: {
+  children: ReactNode;
+  className?: string;
+  onClick?: () => void;
+}) {
+  return (
+    <tr
+      onClick={onClick}
+      className={cn(ROW_CLASS, onClick && "cursor-pointer hover:bg-white/[0.03]", className)}
+    >
+      {children}
+    </tr>
+  );
 }
 
 export function PanelCell({

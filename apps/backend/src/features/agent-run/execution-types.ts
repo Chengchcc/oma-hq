@@ -164,6 +164,17 @@ export interface AgentRunExecutionDeps {
    *  activations) written straight to agent_run_event without polluting the
    *  surface-facing BackendEvent wire union. */
   readonly observeRunEvent?: (runId: string, type: string, data: Record<string, unknown>) => void;
+  /** ADR 0087: write the ERA span facts that only exist while a run is live
+   *  (persona version and source), right before the child is spawned. */
+  readonly recordRunSpanMeta?: (run: AgentRun) => Promise<void>;
+  /** ADR 0087: write one `skill_span` fact per skill load (identity, version,
+   *  source, trigger) when the run settles. `inputText` is the turn's input,
+   *  which decides whether a skill was named or picked by the model. */
+  readonly recordSkillSpans?: (
+    run: AgentRun,
+    outcome: BackendRunOutcome,
+    inputText: string,
+  ) => Promise<void>;
   /** Runtime MCP mount observation (backend.oma.mcp_mount_result). Wired to
    *  the MCP catalog's runtime-status store; absent = observation dropped. */
   readonly onMcpMountResult?: (input: {

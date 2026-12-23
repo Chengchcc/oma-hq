@@ -1,14 +1,15 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Plus, Users } from "lucide-react";
+import { FlaskConical, Plus, Users } from "lucide-react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Page, PageBody, PageHeader } from "@/components/page";
 import { AgentEditorSheet } from "@/components/team/agent-editor-sheet";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useAgentList, useUpdateAgent } from "@/features/agents/hooks";
@@ -201,9 +202,18 @@ export function TeamScreen({ view = { kind: "list" } }: TeamScreenProps) {
         title="Agent registry and discovery"
         description="See each agent's capability configuration, its own workspace and its conversations. A PA discovers workers with team_list; no shared team or conversation is required."
         actions={
-          <Button onClick={() => openEditor(null)}>
-            <Plus /> {t("New member")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/evals/personas"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <FlaskConical className="size-3.5" />
+              {t("Persona Evals")}
+            </Link>
+            <Button onClick={() => openEditor(null)}>
+              <Plus /> {t("New member")}
+            </Button>
+          </div>
         }
       />
       <PageBody className="space-y-6">

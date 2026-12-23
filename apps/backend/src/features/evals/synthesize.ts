@@ -269,15 +269,34 @@ export async function judgeWithAdvisor(
     rubric: string;
     input: string | Record<string, unknown>;
     outputText: string;
+    artifacts?: readonly {
+      url: string;
+      filename: string;
+      mimeType: string;
+      size: number;
+      textPreview?: string;
+    }[];
     modelId?: string;
   },
 ): Promise<{ pass: boolean; score: number; reason: string }> {
   const systemPrompt = [
-    "You are an impartial, strict evaluation judge for an AI assistant.",
-    "Score the assistant output against the rubric on a 1 to 5 integer scale (5=fully satisfies every requirement, 4=satisfies with minor polish possible, 3=partially satisfies, 2=misses key requirement, 1=fails or fabricates).",
+    "You are an impartial, strict evaluation judge for an AI assistant or Skill.",
+    "Evaluate both the assistant's text reply AND any produced artifacts (files, documents, HTML, JSON, images) against the rubric.",
+    "Score on a 1 to 5 integer scale (5=fully satisfies every requirement, 4=satisfies with minor polish possible, 3=partially satisfies, 2=misses key requirement, 1=fails or fabricates).",
     'Return ONLY a JSON object: {"pass": boolean, "score": number, "reason": string}.',
-    "Keep reason concise (one sentence citing concrete evidence from the output).",
+    "Keep reason concise (one sentence citing concrete evidence from the output or artifacts).",
   ].join("\n");
+
+  const artifactSummaries =
+    input.artifacts && input.artifacts.length > 0
+      ? input.artifacts.slice(0, 6).map((a) => ({
+          filename: a.filename,
+          mimeType: a.mimeType,
+          sizeBytes: a.size,
+          url: a.url,
+          ...(a.textPreview ? { contentPreview: a.textPreview.slice(0, 2000) } : {}),
+        }))
+      : undefined;
 
   const userPrompt = JSON.stringify(
     {
@@ -287,6 +306,7 @@ export async function judgeWithAdvisor(
           ? input.input.slice(0, 1500)
           : JSON.stringify(input.input).slice(0, 1500),
       assistantOutput: input.outputText.slice(0, 3000),
+      ...(artifactSummaries ? { producedArtifacts: artifactSummaries } : {}),
     },
     null,
     2,

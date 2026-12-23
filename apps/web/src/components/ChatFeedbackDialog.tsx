@@ -138,7 +138,7 @@ export function ChatFeedbackDialog({
             </p>
             <div className="flex items-center gap-2 pt-1">
               <Link
-                href={`/system/evals?suite=${encodeURIComponent(savedSuiteId)}`}
+                href={`/evals/golden-sets?suite=${encodeURIComponent(savedSuiteId)}`}
                 className={buttonVariants({ size: "sm", variant: "default" })}
               >
                 <FlaskConical className="size-3.5" />

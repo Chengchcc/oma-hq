@@ -493,6 +493,8 @@ class ConversationServiceImpl implements ConversationService {
     modelOverride?: BackendModelRef;
     /** Optional system-prompt override for isolated eval experiments (ADR 0085). */
     systemPromptOverride?: string;
+    /** Optional skill-root override (e.g. `[]` for isolated Skill eval runs). */
+    skillRootsOverride?: readonly string[];
     permissionMode?: "ask" | "auto" | "deny" | "yolo";
     /** ADR 0047: authorization basis frozen onto the run. */
     authorization?: string;
@@ -562,6 +564,7 @@ class ConversationServiceImpl implements ConversationService {
       ...(input.systemPromptOverride !== undefined
         ? { systemPrompt: input.systemPromptOverride }
         : {}),
+      ...(input.skillRootsOverride !== undefined ? { skillRoots: input.skillRootsOverride } : {}),
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       configRevision: (await this.#configRevisionOf?.(input.agentId)) ?? 1,
       idempotencyKey: input.idempotencyKey,
@@ -598,6 +601,8 @@ class ConversationServiceImpl implements ConversationService {
     modelOverride?: BackendModelRef;
     /** Optional system-prompt override for isolated eval experiments (ADR 0085). */
     systemPromptOverride?: string;
+    /** Optional skill-root override (e.g. `[]` for isolated Skill eval runs). */
+    skillRootsOverride?: readonly string[];
     /** Anchored comment (raft absorption): structured anchor stored on the
      *  ledger row for the UI's jump chip. The caller bakes the readable
      *  form into `content` — the agent reads text, the UI reads anchor. */
@@ -743,6 +748,9 @@ class ConversationServiceImpl implements ConversationService {
             modelOverride: input.modelOverride,
             ...(input.systemPromptOverride !== undefined
               ? { systemPromptOverride: input.systemPromptOverride }
+              : {}),
+            ...(input.skillRootsOverride !== undefined
+              ? { skillRootsOverride: input.skillRootsOverride }
               : {}),
             authorization,
             ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),

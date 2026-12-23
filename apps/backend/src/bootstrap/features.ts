@@ -566,6 +566,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     aiAdvisor,
     proposalSvc,
     requirementSvc,
+    skillPackPort,
     listAvailableModels: async () => {
       try {
         const listing = await codingAgentCatalog.list();

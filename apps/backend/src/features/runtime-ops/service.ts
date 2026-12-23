@@ -190,6 +190,19 @@ export function createRuntimeOpsService(deps: {
       return opsStore.getRunTrace(runId);
     },
 
+    getRunSpans(runId: string) {
+      return opsStore.getRunSpans(runId);
+    },
+
+    getWorkflowExecutionSpans(executionId: string) {
+      return opsStore.getWorkflowExecutionSpans(executionId);
+    },
+
+    eraStats(opts?: { sinceMs?: number; scope?: "production" | "eval" | "all" }) {
+      const sinceMs = opts?.sinceMs ?? Date.now() - 7 * 24 * 60 * 60 * 1000;
+      return opsStore.eraStats({ sinceMs, scope: opts?.scope ?? "production" });
+    },
+
     telemetryDigest(input?: number | TelemetryQueryOptions): OpsAnomalyDigest {
       return buildOpsDigest(opsStore.telemetrySummary(input));
     },

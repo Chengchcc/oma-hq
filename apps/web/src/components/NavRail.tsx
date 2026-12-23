@@ -4,10 +4,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ActivityIcon,
   ArchiveIcon,
+  BookMarkedIcon,
   BookOpenIcon,
   BotIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  FlaskConicalIcon,
   FolderKanbanIcon,
   Loader2Icon,
   LogOutIcon,
@@ -582,6 +584,37 @@ function NavContent() {
               >
                 <PlugIcon />
                 <span className="truncate">{t("MCP")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+
+      {/* Evaluation */}
+      <SidebarGroup>
+        <SidebarGroupLabel>Agent Lab</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                isActive={
+                  pathname.startsWith("/evals") && !pathname.startsWith("/evals/golden-sets")
+                }
+                tooltip={t("Evaluations")}
+                render={<Link href="/evals" onClick={closeMobile} />}
+              >
+                <FlaskConicalIcon />
+                <span className="truncate">{t("Evaluations")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                isActive={pathname.startsWith("/evals/golden-sets")}
+                tooltip={t("Golden Sets")}
+                render={<Link href="/evals/golden-sets" onClick={closeMobile} />}
+              >
+                <BookMarkedIcon />
+                <span className="truncate">{t("Golden Sets")}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>

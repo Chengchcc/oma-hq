@@ -116,6 +116,34 @@ export function opsRoutes(svc: RuntimeOpsService, drain: DrainController = NOOP_
       if (!trace) throw new NotFoundError("Run", runId);
       return trace;
     })
+    .get("/api/agent-runs/:runId/spans", ({ params: { runId } }) => {
+      const bundle = svc.getRunSpans(runId);
+      if (!bundle) throw new NotFoundError("Run", runId);
+      return bundle;
+    })
+    .get("/api/workflow-executions/:executionId/spans", ({ params: { executionId } }) => {
+      const bundle = svc.getWorkflowExecutionSpans(executionId);
+      if (!bundle) throw new NotFoundError("WorkflowExecution", executionId);
+      return bundle;
+    })
+    .get(
+      "/api/ops/era-stats",
+      ({ query }) => {
+        const since = query.since ? Number(query.since) : undefined;
+        return svc.eraStats({
+          sinceMs: since !== undefined && Number.isFinite(since) && since > 0 ? since : undefined,
+          scope: query.scope ?? "production",
+        });
+      },
+      {
+        query: t.Object({
+          since: t.Optional(t.String()),
+          scope: t.Optional(
+            t.Union([t.Literal("production"), t.Literal("eval"), t.Literal("all")]),
+          ),
+        }),
+      },
+    )
     .post(
       "/api/agent-runs/:runId/diagnose",
       ({ params: { runId }, body }) => svc.diagnoseRun(runId, { useAi: body?.useAi }),

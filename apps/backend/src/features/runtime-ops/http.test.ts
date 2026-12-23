@@ -120,6 +120,32 @@ describe("runtime-ops routes", () => {
     expect(diag.status).toBe(404);
   });
 
+  test("ERA span and era-stats endpoints return 404 for unknown IDs and 200 for aggregates", async () => {
+    const missingRun = await api(harness, "GET", "/api/agent-runs/no-such-run/spans");
+    expect(missingRun.status).toBe(404);
+
+    const missingWf = await api(harness, "GET", "/api/workflow-executions/no-such-exec/spans");
+    expect(missingWf.status).toBe(404);
+
+    const stats = await api(harness, "GET", "/api/ops/era-stats?scope=all&since=1000");
+    expect(stats.status).toBe(200);
+    const body = (await stats.json()) as {
+      personas: unknown[];
+      skills: unknown[];
+      workflows: unknown[];
+      coverage: {
+        runs: number;
+        runsWithPersonaVersion: number;
+        skillLoads: number;
+        skillSpans: number;
+      };
+    };
+    expect(Array.isArray(body.personas)).toBeTrue();
+    expect(Array.isArray(body.skills)).toBeTrue();
+    expect(Array.isArray(body.workflows)).toBeTrue();
+    expect(typeof body.coverage.runs).toBe("number");
+  });
+
   test("structured payload fields ride through (lark bound chats)", async () => {
     await api(harness, "POST", "/api/internal/surfaces/lark/heartbeat", {
       agentId: "a3",

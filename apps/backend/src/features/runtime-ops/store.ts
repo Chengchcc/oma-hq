@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../infra/db/schema.js";
 import { surfaceHealthSelectSchema } from "../../infra/db/schema.js";
+import { createEraSpanStore, type EraSpanStore } from "./era-span-store.js";
 import {
   type ActivatedSkill,
   computeWaitIntervals,
@@ -168,10 +169,12 @@ function safeJsonParse(raw: string | null): unknown {
 export class RuntimeOpsStore {
   #d: ReturnType<typeof drizzle<typeof schema>>;
   #db: Database;
+  #era: EraSpanStore;
 
   constructor(db: Database) {
     this.#d = drizzle(db, { schema, casing: "snake_case" });
     this.#db = db;
+    this.#era = createEraSpanStore(db);
   }
 
   // ─── surface_health ───
@@ -1122,5 +1125,17 @@ export class RuntimeOpsStore {
       toolPayloads,
       ttftSamples,
     };
+  }
+
+  getRunSpans(runId: string) {
+    return this.#era.getRunSpans(runId);
+  }
+
+  getWorkflowExecutionSpans(executionId: string) {
+    return this.#era.getWorkflowExecutionSpans(executionId);
+  }
+
+  eraStats(opts: { sinceMs: number; scope: "production" | "eval" | "all" }) {
+    return this.#era.eraStats(opts);
   }
 }

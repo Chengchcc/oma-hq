@@ -74,7 +74,7 @@ export function CollectGoldenSetDialog({
     setMode("positive");
     setTargetKind("agent");
     setTargetRef(agentId);
-    const matching = suites.find((s) => s.target.kind === "agent" && s.target.ref === agentId);
+    const matching = suites.find((s) => s.target?.kind === "agent" && s.target?.ref === agentId);
     setSuiteChoice(matching ? matching.id : NEW_SUITE_SENTINEL);
     setNewSuiteId(defaultGoldenSuiteId("agent", agentId));
     setNewSuiteName(`${agentName} Golden Set`);
@@ -152,7 +152,7 @@ export function CollectGoldenSetDialog({
             </p>
             <div className="flex flex-wrap gap-2">
               <Link
-                href={`/system/evals?suite=${encodeURIComponent(savedSuiteId)}`}
+                href={`/evals/golden-sets?suite=${encodeURIComponent(savedSuiteId)}`}
                 className={buttonVariants({ size: "sm" })}
               >
                 {t("Open in Evals")}

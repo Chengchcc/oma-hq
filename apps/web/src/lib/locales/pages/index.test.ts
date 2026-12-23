@@ -6,6 +6,7 @@ import { authorityZh } from "./authority";
 import { channelsZh } from "./channels";
 import { chatZh } from "./chat";
 import { codingZh } from "./coding";
+import { evalsZh } from "./evals";
 import { pageZh } from "./index";
 import { mcpZh } from "./mcp";
 import { observabilityZh } from "./observability";
@@ -35,6 +36,7 @@ const PAGE_DICTIONARIES: Record<string, Record<string, string>> = {
   "chat.ts": chatZh,
   "coding.ts": codingZh,
   "today.ts": todayZh,
+  "evals.ts": evalsZh,
 };
 
 const SOURCES: Record<string, Record<string, string>> = { "zh.ts": zhOwn, ...PAGE_DICTIONARIES };

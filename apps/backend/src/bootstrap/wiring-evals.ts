@@ -13,17 +13,22 @@ import type { ConversationPort } from "../features/conversation/ports.js";
 import type { ConversationService } from "../features/conversation/service.js";
 import {
   assessRequirementClosure,
+  buildSkillEvalSystemPrompt,
+  collectProducedArtifacts,
   createEvalService,
   createFsEvalSuiteStore,
   type EvalMockAskSession,
   type EvalService,
   EvalSqliteStore,
   judgeWithAdvisor,
+  resolveSkillSource,
   type ToolInvocationFact,
 } from "../features/evals/index.js";
 import type { ProposalService } from "../features/proposal/index.js";
 import type { RequirementService } from "../features/requirement/index.js";
+import { createEraSpanStore } from "../features/runtime-ops/index.js";
 import { extractSkillsFromMessages } from "../features/runtime-ops/telemetry-helpers.js";
+import type { SkillPackPort } from "../features/skill-pack/ports.js";
 import type { WorkflowExecutionService } from "../features/workflow/service.js";
 import type { AiJsonAdvisor } from "../infra/ai-advisor.js";
 import { buildAgentSystemPrompt } from "./wiring-agent-run.js";
@@ -81,6 +86,7 @@ export interface EvalsWiringDeps {
   readonly aiAdvisor?: AiJsonAdvisor | null;
   readonly proposalSvc?: ProposalService;
   readonly requirementSvc?: RequirementService;
+  readonly skillPackPort?: SkillPackPort;
 }
 
 /** ADR 0085: Wire `<dataDir>/evals/*.eval.json` Git store, SQLite experiment
@@ -102,6 +108,7 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
     aiAdvisor,
     proposalSvc,
     requirementSvc,
+    skillPackPort,
   } = deps;
 
   const suiteStore = createFsEvalSuiteStore(join(config.dataDir, "evals"));
@@ -120,11 +127,18 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
     return front.id;
   }
 
+  const getSkillSource = async (skillName: string) => {
+    if (!skillPackPort) return null;
+    const packs = await skillPackPort.list();
+    return resolveSkillSource(config.dataDir, packs, skillName);
+  };
+
   const evalSvc = createEvalService({
     db,
     suiteStore,
     sqliteStore,
     ulid,
+    eraSpanStore: createEraSpanStore(db),
     diagnoseHooks: {
       getLiveSoul: async (agentId) => {
         const identity = await identityStore.getIdentity(agentId);
@@ -132,6 +146,9 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
       },
       listAvailableModels,
       advisor: aiAdvisor ?? null,
+    },
+    skillSourceHooks: {
+      getSkillSource,
     },
     autoTuneHooks: proposalSvc
       ? {
@@ -182,12 +199,11 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
         modelOverride,
         promptOverride,
         reasoningEffort,
+        skillMode,
       }) => {
-        const agentId = await resolveEvalAgentId(
-          suite.target.kind,
-          suite.target.ref,
-          suite.target.agentId,
-        );
+        const target = suite.target;
+        if (!target) throw new Error(`Eval suite "${suite.id}" missing resolved target`);
+        const agentId = await resolveEvalAgentId(target.kind, target.ref, target.agentId);
         const convId = `eval:${evalRunId}:${evalCase.id}:${trialIndex}`;
         const existing = convPort.getConversation(convId);
         if (!existing) {
@@ -214,7 +230,28 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
               }
             : undefined;
         let systemPromptOverride: string | undefined;
-        if (promptOverride?.trim()) {
+        let skillRootsOverride: readonly string[] | undefined;
+        if (target.kind === "skill" && skillMode !== "natural") {
+          const mode = skillMode ?? "with_skill";
+          // Disable ambient skill packs so bare baselines cannot load the skill under test
+          // and with_skill runs test strictly the embedded SKILL.md (or sandbox override).
+          skillRootsOverride = [];
+          if (mode === "without_skill") {
+            systemPromptOverride = buildSkillEvalSystemPrompt({
+              skillName: target.ref,
+              skillMode: "without_skill",
+            });
+          } else {
+            const skillContent = promptOverride?.trim()
+              ? promptOverride.trim()
+              : ((await getSkillSource(target.ref))?.content ?? null);
+            systemPromptOverride = buildSkillEvalSystemPrompt({
+              skillName: target.ref,
+              skillMode: "with_skill",
+              skillContent,
+            });
+          }
+        } else if (promptOverride?.trim()) {
           const identity = await identityStore.getIdentity(agentId);
           systemPromptOverride = buildAgentSystemPrompt(promptOverride, identity.user, {
             role: agentRow?.config.role ?? null,
@@ -233,7 +270,9 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
             conversationId: convId,
             content: messageText,
             authorization: `eval:${evalRunId}`,
+            permissionMode: "yolo",
             ...(resolvedModelOverride ? { modelOverride: resolvedModelOverride } : {}),
+            ...(skillRootsOverride !== undefined ? { skillRootsOverride } : {}),
             ...(systemPromptOverride !== undefined ? { systemPromptOverride } : {}),
           });
           const triggeredRunId = posted.triggeredRuns[0]?.runId;
@@ -263,7 +302,7 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
         const tools = collectToolsFromMessages(messages);
         const skills = extractSkillsFromMessages(messages).map((s) => s.skillName);
 
-        // Include any skill_activated / product_tool_call recorded in SQLite
+        // Include any skill_activated / skill_span / product_tool_call recorded in SQLite
         const evSkills = db
           .query(
             `SELECT json_extract(data, '$.skillName') AS name
@@ -273,6 +312,52 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
           .all(runId) as Array<{ name: string | null }>;
         for (const s of evSkills) {
           if (s.name && !skills.includes(s.name)) skills.push(s.name);
+        }
+        const rawSkillSpans = db
+          .query(
+            `SELECT json_extract(data, '$.name') AS name,
+                    json_extract(data, '$.id') AS id,
+                    json_extract(data, '$.version') AS version,
+                    json_extract(data, '$.source') AS source,
+                    json_extract(data, '$.trigger') AS trigger,
+                    json_extract(data, '$.ok') AS ok
+               FROM agent_run_event
+              WHERE run_id = ? AND type = 'skill_span'
+              ORDER BY seq ASC`,
+          )
+          .all(runId) as Array<{
+          name: string | null;
+          id: string | null;
+          version: string | null;
+          source: string | null;
+          trigger: string | null;
+          ok: number | null;
+        }>;
+        const skillSpans: Array<{
+          name: string;
+          id?: string;
+          version?: string;
+          source?: string;
+          trigger?: string;
+          ok?: boolean;
+        }> = [];
+        for (const s of rawSkillSpans) {
+          if (typeof s.name !== "string" || s.name === "") continue;
+          const span: {
+            name: string;
+            id?: string;
+            version?: string;
+            source?: string;
+            trigger?: string;
+            ok?: boolean;
+          } = { name: s.name };
+          if (s.id) span.id = s.id;
+          if (s.version) span.version = s.version;
+          if (s.source) span.source = s.source;
+          if (s.trigger) span.trigger = s.trigger;
+          if (s.ok !== null) span.ok = s.ok !== 0;
+          skillSpans.push(span);
+          if (span.ok !== false && !skills.includes(span.name)) skills.push(span.name);
         }
         const ptCalls = db
           .query(`SELECT tool_name AS toolName, status FROM product_tool_call WHERE run_id = ?`)
@@ -296,6 +381,11 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
           run && run.terminalAt != null
             ? Math.max(0, run.terminalAt - run.createdAt)
             : EVAL_RUN_TIMEOUT_MS;
+        const artifacts = collectProducedArtifacts(db, config.dataDir, {
+          runId,
+          conversationId: convId,
+          outputText,
+        });
 
         return {
           runId,
@@ -316,7 +406,9 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
             cacheReadTokens: usage?.cacheReadTokens ?? 0,
             costUsd: usage?.costUsd ?? 0,
             skillsActivated: skills,
+            skillSpans,
             tools,
+            artifacts,
           },
         };
       },
@@ -335,31 +427,76 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
           }
           rawDef = JSON.parse(propRow.payload);
         } else {
-          const wfPath = join(config.dataDir, "workflows", `${suite.target.ref}.workflow.json`);
+          const wfRef = suite.target?.ref;
+          if (!wfRef) throw new Error(`Eval suite "${suite.id}" missing resolved workflow target`);
+          const wfPath = join(config.dataDir, "workflows", `${wfRef}.workflow.json`);
           if (!existsSync(wfPath)) {
-            throw new Error(`Workflow definition "${suite.target.ref}" not found`);
+            throw new Error(`Workflow definition "${wfRef}" not found`);
           }
           rawDef = JSON.parse(readFileSync(wfPath, "utf8"));
         }
         const def = parseWorkflow(rawDef);
-        const wfInput =
+        const wfInput: Record<string, unknown> =
           typeof evalCase.input === "object" && evalCase.input !== null
             ? evalCase.input
             : { message: evalCase.input };
 
         const execution = await workflowExecutionService.startExecution({
-          workflowId: suite.target.ref,
+          workflowId: suite.target?.ref ?? def.id,
           definition: def,
           input: wfInput,
           triggeredBy: `eval:${evalRunId}`,
+          ...(evalCase.fixture?.projectId ? { projectId: evalCase.fixture.projectId } : {}),
         });
         const executionId = execution.executionId;
         const startedAt = Date.now();
         const deadline = startedAt + EVAL_RUN_TIMEOUT_MS;
 
+        const expectsWaitingHuman = evalCase.graders.some(
+          (g) => g.type === "workflow_outcome" && g.expectedStatus === "waiting_human",
+        );
+        const autoApproveCfg = evalCase.fixture?.autoApproveHuman;
+        const shouldAutoApprove = autoApproveCfg !== false && !expectsWaitingHuman;
+        const autoApproveAnswer: Record<string, unknown> =
+          autoApproveCfg && typeof autoApproveCfg === "object"
+            ? autoApproveCfg
+            : { approved: true, decision: "grant" };
+        let autoApprovedCount = 0;
+
         let current = await workflowExecutionService.getExecution(executionId);
-        while (current && current.status === "running" && Date.now() < deadline) {
-          await sleep(POLL_MS);
+        while (
+          current &&
+          (current.status === "running" ||
+            (current.status === "waiting_human" && shouldAutoApprove && autoApprovedCount < 5)) &&
+          Date.now() < deadline
+        ) {
+          if (current.status === "waiting_human") {
+            const pendingRows = db
+              .query(
+                `SELECT node_id AS nodeId
+                   FROM workflow_pending_human
+                  WHERE execution_id = ? AND status = 'pending'`,
+              )
+              .all(executionId) as Array<{ nodeId: string }>;
+            if (pendingRows.length === 0) break;
+            let resolvedAny = false;
+            for (const p of pendingRows) {
+              try {
+                await workflowExecutionService.resolveHumanTask(
+                  executionId,
+                  p.nodeId,
+                  autoApproveAnswer,
+                );
+                autoApprovedCount += 1;
+                resolvedAny = true;
+              } catch {
+                /* leave gate unresolved if it cannot be auto-approved */
+              }
+            }
+            if (!resolvedAny) break;
+          } else {
+            await sleep(POLL_MS);
+          }
           current = await workflowExecutionService.getExecution(executionId);
         }
 
@@ -415,6 +552,10 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
           current?.terminalAt != null
             ? Math.max(0, current.terminalAt - current.createdAt)
             : Date.now() - startedAt;
+        const artifacts = collectProducedArtifacts(db, config.dataDir, {
+          workflowExecutionId: executionId,
+          outputText: lastOutputText,
+        });
 
         return {
           workflowExecutionId: executionId,
@@ -438,6 +579,7 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
               visitedNodes: nodeRuns.map((n) => n.nodeId),
               budgetExhausted: Boolean(budgetEv?.hit),
             },
+            artifacts,
           },
         };
       },

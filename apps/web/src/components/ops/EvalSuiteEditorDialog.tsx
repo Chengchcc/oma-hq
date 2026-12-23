@@ -4,14 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, Code2, History, ListChecks, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -21,6 +13,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { useAgentList } from "@/features/agents/hooks";
 import {
@@ -204,17 +204,22 @@ export function EvalSuiteEditorDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+    <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
+      <SheetContent
+        side="right"
+        className="flex w-[min(860px,94vw)] max-w-none flex-col overflow-hidden p-0"
+      >
+        <SheetHeader className="border-b border-(--hairline) pr-12">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <DialogTitle>{isNew ? t("New eval suite") : `${t("Edit")} · ${suiteId}`}</DialogTitle>
-              <DialogDescription>
+              <SheetTitle className="text-base">
+                {isNew ? t("New eval suite") : `${t("Edit")} · ${suiteId}`}
+              </SheetTitle>
+              <SheetDescription>
                 {t(
                   "Pick what to test, add a few example prompts and checks, then run regression anytime.",
                 )}
-              </DialogDescription>
+              </SheetDescription>
             </div>
             <Button
               type="button"
@@ -230,9 +235,9 @@ export function EvalSuiteEditorDialog({
               {mode === "form" ? t("Advanced JSON") : t("Visual form")}
             </Button>
           </div>
-        </DialogHeader>
+        </SheetHeader>
 
-        <div className="max-h-[65vh] space-y-4 overflow-y-auto py-2 pr-1">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {errorText && (
             <p
               role="alert"
@@ -530,6 +535,49 @@ export function EvalSuiteEditorDialog({
                       </div>
                     )}
 
+                    <div>
+                      <Label className="text-[11px]">{t("LLM Judge rubric (optional)")}</Label>
+                      <Textarea
+                        rows={2}
+                        value={c.judgeRubric}
+                        onChange={(e) => updateCase(idx, { judgeRubric: e.target.value })}
+                        placeholder={t(
+                          "Describe what a passing response must do or avoid (scored 1-5, pass >= 4)…",
+                        )}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <Label className="text-[11px]">{t("Isolated project ID (optional)")}</Label>
+                        <Input
+                          value={c.fixtureProjectId ?? ""}
+                          onChange={(e) => updateCase(idx, { fixtureProjectId: e.target.value })}
+                          placeholder={t("e.g. demo-repo (runs in isolated worktree)")}
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                      {form.targetKind === "workflow" && (
+                        <div className="flex items-end">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={c.autoApproveHuman === false ? "outline" : "secondary"}
+                            className="w-full"
+                            onClick={() =>
+                              updateCase(idx, {
+                                autoApproveHuman: c.autoApproveHuman === false,
+                              })
+                            }
+                          >
+                            {c.autoApproveHuman === false
+                              ? t("Pause at human approval gates")
+                              : t("Auto-approve human gates")}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+
                     {c.extraGraders.length > 0 && (
                       <p className="font-mono text-[10px] text-(--mute)">
                         {t("+{count} advanced grader(s) preserved (edit in JSON mode)", {
@@ -588,15 +636,15 @@ export function EvalSuiteEditorDialog({
           )}
         </div>
 
-        <DialogFooter>
+        <SheetFooter className="flex-row items-center justify-end gap-2">
           <Button variant="outline" onClick={onClose}>
             {t("Cancel")}
           </Button>
           <Button disabled={saving} onClick={handleSave}>
             {t("Save suite")}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
   );
 }

@@ -5,9 +5,11 @@ import * as schema from "../../infra/db/schema.js";
 import type {
   EvalActualModelRef,
   EvalCaseResultRow,
+  EvalProducedArtifact,
   EvalRunRow,
   EvalRunStatus,
   EvalRunSummary,
+  EvalSkillMode,
   GraderOutcome,
   RunFeedbackRow,
 } from "./domain.js";
@@ -32,6 +34,7 @@ function toEvalRunRow(r: typeof schema.evalRun.$inferSelect): EvalRunRow {
     modelRef: r.modelRef,
     promptOverride: r.promptOverride,
     reasoningEffort: r.reasoningEffort,
+    skillMode: (r.skillMode as EvalSkillMode | null) ?? null,
     status: r.status as EvalRunStatus,
     trials: r.trials,
     concurrency: r.concurrency,
@@ -77,6 +80,8 @@ function toCaseResultRow(
     passed: r.passed !== 0,
     score: Number(r.score),
     graderResults: parseJson<GraderOutcome[]>(r.graderResultsJson, []),
+    outputText: r.outputText ?? null,
+    artifacts: parseJson<EvalProducedArtifact[]>(r.artifactsJson, []),
     activeDurationMs: r.activeDurationMs,
     toolCalls: r.toolCalls,
     inputTokens: r.inputTokens,
@@ -122,6 +127,7 @@ export class EvalSqliteStore {
     modelRef?: string | null;
     promptOverride?: string | null;
     reasoningEffort?: string | null;
+    skillMode?: EvalSkillMode | null;
     trials: number;
     concurrency: number;
     maxTotalCostUsd?: number | null;
@@ -140,6 +146,7 @@ export class EvalSqliteStore {
         modelRef: input.modelRef ?? null,
         promptOverride: input.promptOverride ?? null,
         reasoningEffort: input.reasoningEffort ?? null,
+        skillMode: input.skillMode ?? null,
         status: "running",
         trials: input.trials,
         concurrency: input.concurrency,
@@ -221,6 +228,8 @@ export class EvalSqliteStore {
     passed: boolean;
     score: number;
     graderResults: readonly GraderOutcome[];
+    outputText?: string | null;
+    artifacts?: readonly EvalProducedArtifact[];
     activeDurationMs?: number | null;
     toolCalls?: number;
     inputTokens?: number;
@@ -243,6 +252,9 @@ export class EvalSqliteStore {
         passed: input.passed ? 1 : 0,
         score: String(input.score),
         graderResultsJson: JSON.stringify(input.graderResults),
+        outputText: input.outputText != null ? input.outputText.slice(0, 16_000) : null,
+        artifactsJson:
+          input.artifacts && input.artifacts.length > 0 ? JSON.stringify(input.artifacts) : null,
         activeDurationMs: input.activeDurationMs ?? null,
         toolCalls: input.toolCalls ?? 0,
         inputTokens: input.inputTokens ?? 0,

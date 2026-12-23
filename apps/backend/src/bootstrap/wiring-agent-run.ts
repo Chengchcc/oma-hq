@@ -77,6 +77,7 @@ import type { createWorkspaceService } from "../features/workspace/service.js";
 import { startAllowlistProxy } from "../infra/allowlist-proxy.js";
 import type { resolveOmaAcpArgv } from "../infra/oma-command.js";
 import { sseUrlEndpoint } from "../infra/sse-url.js";
+import { createEraSpanRecorders } from "./wiring-era-spans.js";
 
 /** Frozen system prompt from the Agent's editable identity files:
  *  SOUL.md as the identity, USER.md as the user context. */
@@ -936,6 +937,7 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     acp: { backend: acpBackend, catalog: acpCatalog },
   };
 
+  const eraSpans = createEraSpanRecorders({ db, dataDir: config.dataDir, agentSvc, opsStore });
   const agentRunExecution: AgentRunExecutionService = createAgentRunExecutionService({
     budgetGate,
     onRequestCreated,
@@ -1089,6 +1091,8 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     observeRunEvent: (runId, type, data) => {
       opsStore.appendRunEvent(runId, type, data);
     },
+    recordRunSpanMeta: eraSpans.recordRunSpanMeta,
+    recordSkillSpans: eraSpans.recordSkillSpans,
     onMcpMountResult: (result) => {
       mcpRuntimeStatus.record({ ...result, at: Date.now() });
     },

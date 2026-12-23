@@ -3,6 +3,7 @@ import { authorityZh } from "./authority";
 import { channelsZh } from "./channels";
 import { chatZh } from "./chat";
 import { codingZh } from "./coding";
+import { evalsZh } from "./evals";
 import { mcpZh } from "./mcp";
 import { observabilityZh } from "./observability";
 import { requirementsZh } from "./requirements";
@@ -32,4 +33,5 @@ export const pageZh: Record<string, string> = {
   ...chatZh,
   ...codingZh,
   ...todayZh,
+  ...evalsZh,
 };

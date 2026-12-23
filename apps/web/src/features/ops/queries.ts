@@ -55,6 +55,20 @@ export function runTraceQuery(runId: string) {
   });
 }
 
+export function runSpansQuery(runId: string) {
+  return queryOptions({
+    queryKey: [...opsKeys.runDetail(runId), "spans"] as const,
+    queryFn: () => api.getRunSpans(runId),
+  });
+}
+
+export function workflowExecutionSpansQuery(executionId: string) {
+  return queryOptions({
+    queryKey: [...opsKeys.all, "workflow-execution-spans", executionId] as const,
+    queryFn: () => api.getWorkflowExecutionSpans(executionId),
+  });
+}
+
 export function systemMetricsQuery() {
   return queryOptions({
     queryKey: [...opsKeys.all, "system-metrics"] as const,
@@ -130,6 +144,17 @@ export function telemetryDigestQuery(input: { window: OpsWindow; scope?: Telemet
         scope: input.scope ?? "production",
       }),
     refetchInterval: 30_000,
+  });
+}
+
+export function eraStatsQuery(input: { window: OpsWindow; scope?: TelemetryScope }) {
+  return queryOptions({
+    queryKey: ["era-stats", input.window, input.scope ?? "production"] as const,
+    queryFn: () =>
+      api.getEraStats({
+        since: Date.now() - WINDOW_MS[input.window],
+        scope: input.scope ?? "production",
+      }),
   });
 }
 

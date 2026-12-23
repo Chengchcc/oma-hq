@@ -568,6 +568,13 @@
       "when": 1796457048779,
       "tag": "0080_conversation_model_override",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "6",
+      "when": 1797993695104,
+      "tag": "0081_gifted_strong_guy",
+      "breakpoints": true
     }
   ]
 }

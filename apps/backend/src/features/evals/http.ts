@@ -37,9 +37,12 @@ export function evalRoutes(svc: EvalService) {
         ({ params: { suiteId }, body }) =>
           svc.startEvalRun(suiteId, {
             label: body?.label,
+            targetOverride: body?.targetOverride,
+            intentGroups: body?.intentGroups,
             modelOverride: body?.modelOverride,
             promptOverride: body?.promptOverride,
             reasoningEffort: body?.reasoningEffort,
+            skillMode: body?.skillMode,
             proposalId: body?.proposalId,
             trials: body?.trials,
             concurrency: body?.concurrency,
@@ -51,10 +54,25 @@ export function evalRoutes(svc: EvalService) {
           body: t.Optional(
             t.Object({
               label: t.Optional(t.String()),
+              targetOverride: t.Optional(
+                t.Object({
+                  kind: t.Union([t.Literal("skill"), t.Literal("workflow"), t.Literal("agent")]),
+                  ref: t.String({ minLength: 1 }),
+                  agentId: t.Optional(t.String({ minLength: 1 })),
+                }),
+              ),
+              intentGroups: t.Optional(t.Array(t.String({ minLength: 1 }))),
               modelOverride: t.Optional(t.String()),
               promptOverride: t.Optional(t.String()),
               reasoningEffort: t.Optional(
                 t.Union([t.Literal("none"), t.Literal("low"), t.Literal("high"), t.Literal("max")]),
+              ),
+              skillMode: t.Optional(
+                t.Union([
+                  t.Literal("with_skill"),
+                  t.Literal("without_skill"),
+                  t.Literal("natural"),
+                ]),
               ),
               proposalId: t.Optional(t.String()),
               trials: t.Optional(t.Number({ minimum: 1, maximum: 10 })),
@@ -154,6 +172,143 @@ export function evalRoutes(svc: EvalService) {
           }),
         },
       )
+      .post(
+        "/api/eval-suites/triage-import",
+        ({ body }) =>
+          svc.triageImport({
+            source: body.source,
+            agentId: body.agentId,
+            recentConversations: body.recentConversations,
+            conversationIds: body.conversationIds,
+            conversationId: body.conversationId,
+            workflowId: body.workflowId,
+            sinceMs: body.sinceMs,
+            untilMs: body.untilMs,
+            useAi: body.useAi,
+          }),
+        {
+          body: t.Object({
+            source: t.Union([t.Literal("agent"), t.Literal("conversation"), t.Literal("workflow")]),
+            agentId: t.Optional(t.String()),
+            recentConversations: t.Optional(t.Number({ minimum: 1, maximum: 20 })),
+            conversationIds: t.Optional(t.Array(t.String({ minLength: 1 }))),
+            conversationId: t.Optional(t.String()),
+            workflowId: t.Optional(t.String()),
+            sinceMs: t.Optional(t.Number()),
+            untilMs: t.Optional(t.Number()),
+            useAi: t.Optional(t.Boolean()),
+          }),
+        },
+      )
+      .post(
+        "/api/eval-suites/triage-import/stream",
+        ({ body }) => {
+          const enc = new TextEncoder();
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const send = (event: string, data: unknown) => {
+                try {
+                  controller.enqueue(
+                    enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+                  );
+                } catch {
+                  // Stream already closed by client abort.
+                }
+              };
+              void svc
+                .triageImport({
+                  source: body.source,
+                  agentId: body.agentId,
+                  recentConversations: body.recentConversations,
+                  conversationIds: body.conversationIds,
+                  conversationId: body.conversationId,
+                  workflowId: body.workflowId,
+                  sinceMs: body.sinceMs,
+                  untilMs: body.untilMs,
+                  useAi: body.useAi,
+                  onProgress: (ev) => send("progress", ev),
+                })
+                .then((result) => send("result", result))
+                .catch((err) =>
+                  send("error", { message: err instanceof Error ? err.message : String(err) }),
+                )
+                .finally(() => {
+                  try {
+                    controller.close();
+                  } catch {
+                    // Ignore double close.
+                  }
+                });
+            },
+          });
+          return new Response(stream, {
+            headers: {
+              "Content-Type": "text/event-stream; charset=utf-8",
+              "Cache-Control": "no-cache, no-transform",
+              Connection: "keep-alive",
+            },
+          });
+        },
+        {
+          body: t.Object({
+            source: t.Union([t.Literal("agent"), t.Literal("conversation"), t.Literal("workflow")]),
+            agentId: t.Optional(t.String()),
+            recentConversations: t.Optional(t.Number({ minimum: 1, maximum: 20 })),
+            conversationIds: t.Optional(t.Array(t.String({ minLength: 1 }))),
+            conversationId: t.Optional(t.String()),
+            workflowId: t.Optional(t.String()),
+            sinceMs: t.Optional(t.Number()),
+            untilMs: t.Optional(t.Number()),
+            useAi: t.Optional(t.Boolean()),
+          }),
+        },
+      )
+      .post(
+        "/api/eval-suites/synthesize-batch",
+        ({ body }) =>
+          svc.synthesizeBatch({
+            datasetKind: body.datasetKind,
+            sourceConversationId: body.sourceConversationId,
+            items: body.items as unknown as Parameters<EvalService["synthesizeBatch"]>[0]["items"],
+            useAi: body.useAi,
+          }),
+        {
+          body: t.Object({
+            datasetKind: t.Union([t.Literal("conversation"), t.Literal("workflow")]),
+            sourceConversationId: t.Optional(t.String()),
+            items: t.Array(
+              t.Object({
+                item: t.Record(t.String(), t.Any()),
+                label: t.Union([t.Literal("good"), t.Literal("bad"), t.Literal("redesign")]),
+                note: t.Optional(t.String()),
+                includeSpanGraders: t.Optional(t.Boolean()),
+              }),
+            ),
+            useAi: t.Optional(t.Boolean()),
+          }),
+        },
+      )
+      .post(
+        "/api/eval-suites/generate-skill-cases",
+        ({ body }) =>
+          svc.generateSkillCases({
+            skillName: body.skillName,
+            count: body.count,
+            hint: body.hint,
+            useAi: body.useAi,
+          }),
+        {
+          body: t.Object({
+            skillName: t.String({ minLength: 1 }),
+            count: t.Optional(t.Number({ minimum: 2, maximum: 8 })),
+            hint: t.Optional(t.String()),
+            useAi: t.Optional(t.Boolean()),
+          }),
+        },
+      )
+      .get("/api/eval-skills/:skillName/source", async ({ params: { skillName } }) => ({
+        source: await svc.getSkillSource(decodeURIComponent(skillName)),
+      }))
       .get("/api/conversations/:id/fork-comparison", ({ params: { id } }) => ({
         comparison: svc.getForkComparison(id),
       }))

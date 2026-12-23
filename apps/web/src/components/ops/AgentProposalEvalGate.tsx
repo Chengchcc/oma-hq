@@ -42,7 +42,7 @@ export function AgentProposalEvalGate({
   const queryClient = useQueryClient();
   const suitesQuery = useEvalSuites();
   const matchingSuites = (suitesQuery.data?.suites ?? []).filter(
-    (s) => s.target.kind === "agent" && s.target.ref === agentId,
+    (s) => s.target?.kind === "agent" && s.target?.ref === agentId,
   );
   const primary = matchingSuites[0] ?? null;
 
@@ -97,7 +97,7 @@ export function AgentProposalEvalGate({
   const isRewindFork = autoTune?.source === "rewind_fork";
   const running = gateRun?.status === "running" || runMutation.isPending;
 
-  const evalsHref = `/system/evals?suite=${encodeURIComponent(primary.id)}`;
+  const evalsHref = `/evals/personas?suite=${encodeURIComponent(primary.id)}`;
   const baselineSummary = baselineRun?.summary ?? primary.latestRun?.summary ?? null;
 
   return (

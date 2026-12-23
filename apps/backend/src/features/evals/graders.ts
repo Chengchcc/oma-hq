@@ -1,4 +1,4 @@
-import type { EvalCase, GraderOutcome, GraderSpec } from "./domain.js";
+import type { EvalCase, EvalProducedArtifact, GraderOutcome, GraderSpec } from "./domain.js";
 
 export interface ToolInvocationFact {
   readonly toolName: string;
@@ -13,6 +13,15 @@ export interface WorkflowExecutionFact {
   readonly budgetExhausted: boolean;
 }
 
+export interface SkillSpanFact {
+  readonly name: string;
+  readonly id?: string;
+  readonly version?: string;
+  readonly source?: string;
+  readonly trigger?: string;
+  readonly ok?: boolean;
+}
+
 export interface TrialObservation {
   readonly input: string | Record<string, unknown>;
   readonly outputText: string;
@@ -25,9 +34,11 @@ export interface TrialObservation {
   readonly cacheReadTokens: number;
   readonly costUsd: number;
   readonly skillsActivated: readonly string[];
+  readonly skillSpans?: readonly SkillSpanFact[];
   readonly tools: readonly ToolInvocationFact[];
   readonly workflow?: WorkflowExecutionFact;
   readonly workDir?: string;
+  readonly artifacts?: readonly EvalProducedArtifact[];
 }
 
 export interface GraderRuntimeDeps {
@@ -40,6 +51,7 @@ export interface GraderRuntimeDeps {
     rubric: string;
     input: string | Record<string, unknown>;
     outputText: string;
+    artifacts?: readonly EvalProducedArtifact[];
     modelId?: string;
   }) => Promise<{ pass: boolean; score: number; reason: string }>;
 }
@@ -69,20 +81,48 @@ async function runSingleGrader(
 ): Promise<GraderOutcome> {
   switch (spec.type) {
     case "skill_activated": {
-      const hit = obs.skillsActivated.includes(spec.skillName);
+      const spans = (obs.skillSpans ?? []).filter((s) => s.ok !== false);
+      const hasConstraint = spec.trigger !== undefined || spec.version !== undefined;
+      const matchingSpans = spans.filter(
+        (s) =>
+          s.name === spec.skillName &&
+          (spec.trigger === undefined || s.trigger === spec.trigger) &&
+          (spec.version === undefined || s.version === spec.version),
+      );
+      const hit = hasConstraint
+        ? matchingSpans.length > 0
+        : obs.skillsActivated.includes(spec.skillName) ||
+          spans.some((s) => s.name === spec.skillName);
       const passed = spec.expected ? hit : !hit;
+      const qualifier = [
+        spec.trigger ? `trigger=${spec.trigger}` : "",
+        spec.version ? `version=${spec.version}` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const qualSuffix = qualifier ? ` (${qualifier})` : "";
+      const seenForSkill = spans
+        .filter((s) => s.name === spec.skillName)
+        .map((s) => `${s.trigger ?? "?"}@${s.version ?? "?"}`)
+        .join(", ");
+      let reason: string;
+      if (passed) {
+        reason = spec.expected
+          ? `Skill "${spec.skillName}"${qualSuffix} was activated`
+          : `Skill "${spec.skillName}"${qualSuffix} was not activated (as expected)`;
+      } else if (!spec.expected) {
+        reason = `Skill "${spec.skillName}"${qualSuffix} was activated unexpectedly`;
+      } else if (hasConstraint && seenForSkill) {
+        reason = `Skill "${spec.skillName}" activated with [${seenForSkill}], expected ${qualifier}`;
+      } else {
+        reason = `Expected skill "${spec.skillName}"${qualSuffix} to activate, got [${obs.skillsActivated.join(", ") || "none"}]`;
+      }
       return {
         type: spec.type,
-        label: `skill:${spec.skillName}`,
+        label: `skill:${spec.skillName}${qualifier ? `[${qualifier}]` : ""}`,
         passed,
         score: passed ? 1 : 0,
-        reason: passed
-          ? spec.expected
-            ? `Skill "${spec.skillName}" was activated`
-            : `Skill "${spec.skillName}" was not activated (as expected)`
-          : spec.expected
-            ? `Expected skill "${spec.skillName}" to activate, got [${obs.skillsActivated.join(", ") || "none"}]`
-            : `Skill "${spec.skillName}" was activated unexpectedly`,
+        reason,
       };
     }
 
@@ -243,6 +283,7 @@ async function runSingleGrader(
         rubric: spec.rubric,
         input: obs.input,
         outputText: obs.outputText,
+        artifacts: obs.artifacts,
         modelId: spec.modelId,
       });
       const normalizedScore = Math.max(0, Math.min(1, verdict.score / 5));
@@ -253,6 +294,52 @@ async function runSingleGrader(
         passed,
         score: normalizedScore,
         reason: `${verdict.score}/5 — ${verdict.reason}`,
+      };
+    }
+
+    case "artifact_produced": {
+      const all = obs.artifacts ?? [];
+      let regex: RegExp | null = null;
+      if (spec.filenamePattern) {
+        try {
+          regex = new RegExp(spec.filenamePattern, "i");
+        } catch {
+          return {
+            type: spec.type,
+            label: "artifact_produced",
+            passed: false,
+            score: 0,
+            reason: `Invalid filenamePattern regex: ${spec.filenamePattern}`,
+          };
+        }
+      }
+      const matched = all.filter((a) => {
+        if (
+          spec.mimePrefix &&
+          !a.mimeType.toLowerCase().startsWith(spec.mimePrefix.toLowerCase())
+        ) {
+          return false;
+        }
+        if (regex && !regex.test(a.filename)) return false;
+        return true;
+      });
+      const passed = matched.length >= spec.minCount;
+      const filterDesc = [
+        spec.mimePrefix ? `mime=${spec.mimePrefix}*` : "",
+        spec.filenamePattern ? `file~/${spec.filenamePattern}/` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const qualifier = filterDesc ? ` (${filterDesc})` : "";
+      const list = matched.map((a) => `${a.filename} (${a.mimeType})`).join(", ");
+      return {
+        type: spec.type,
+        label: filterDesc ? `artifact[${filterDesc}]` : "artifact_produced",
+        passed,
+        score: passed ? 1 : 0,
+        reason: passed
+          ? `Produced ${matched.length} artifact(s)${qualifier}: ${list}`
+          : `Expected >= ${spec.minCount} artifact(s)${qualifier}, got ${matched.length} (total produced: ${all.length})`,
       };
     }
   }
