@@ -156,3 +156,67 @@ describe("skill-pack mutation routes", () => {
     expect(((await res.json()) as { error: string }).error).toBeTruthy();
   });
 });
+
+describe("skill creator, auto-evolve, and push routes", () => {
+  test("POST /draft-skill returns a heuristic draft when no AI advisor is configured", async () => {
+    const res = await api(harness, "POST", `${BASE}/draft-skill`, {
+      goal: "Summarize PR changes into changelog bullets",
+      nameHint: "pr-changelog",
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      skillName: string;
+      content: string;
+      sampleCases: unknown[];
+    };
+    expect(body.skillName).toBe("pr-changelog");
+    expect(body.content).toContain("name: pr-changelog");
+    expect(body.sampleCases.length).toBeGreaterThan(0);
+  });
+
+  test("POST /:id/skills creates a skill and PATCH /:id/skills/:skillName/auto-evolve toggles it", async () => {
+    const missingPack = await api(harness, "POST", `${BASE}/no-such-pack/skills`, {
+      skillName: "demo-skill",
+      content: "---\nname: demo-skill\ndescription: Demo\n---\nBody\n",
+    });
+    expect(missingPack.status).toBe(404);
+
+    const created = await api(harness, "POST", `${BASE}/builtin/skills`, {
+      skillName: "demo-skill",
+      content: "---\nname: demo-skill\ndescription: Demo\n---\nBody\n",
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as { skillName: string; relPath: string };
+    expect(createdBody.skillName).toBe("demo-skill");
+    expect(createdBody.relPath).toBe("demo-skill/SKILL.md");
+
+    const toggled = await api(harness, "PATCH", `${BASE}/builtin/skills/demo-skill/auto-evolve`, {
+      enabled: true,
+    });
+    expect(toggled.status).toBe(200);
+    expect((await toggled.json()) as { autoEvolve: boolean }).toMatchObject({ autoEvolve: true });
+
+    const missingSkill = await api(
+      harness,
+      "PATCH",
+      `${BASE}/builtin/skills/does-not-exist/auto-evolve`,
+      { enabled: true },
+    );
+    expect(missingSkill.status).toBe(404);
+
+    const missingTogglePack = await api(
+      harness,
+      "PATCH",
+      `${BASE}/no-such-pack/skills/demo-skill/auto-evolve`,
+      { enabled: false },
+    );
+    expect(missingTogglePack.status).toBe(404);
+  });
+
+  test("POST /:id/push rejects non-git packs (400) and missing packs (404)", async () => {
+    const nonGit = await api(harness, "POST", `${BASE}/builtin/push`, {});
+    expect(nonGit.status).toBe(400);
+    const missing = await api(harness, "POST", `${BASE}/no-such-pack/push`, {});
+    expect(missing.status).toBe(404);
+  });
+});
