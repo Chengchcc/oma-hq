@@ -1834,7 +1834,7 @@ export function createEvalService(deps: EvalServiceDeps) {
       }>;
 
       for (const fb of downRows) {
-        let tags: string[] = [];
+        let tags: string[];
         try {
           tags = JSON.parse(fb.tags_json) as string[];
         } catch {

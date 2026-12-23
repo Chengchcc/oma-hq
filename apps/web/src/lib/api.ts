@@ -565,12 +565,10 @@ export const api = {
     unwrap(client.api["skill-packs"]["draft-skill"].post(body)),
   createSkillInPack: (packId: string, body: { skillName: string; content: string }) =>
     unwrap(client.api["skill-packs"]({ id: packId }).skills.post(body)),
-  toggleSkillAutoEvolve: (packId: string, skillName: string, enabled: boolean) =>
-    unwrap(
-      client.api["skill-packs"]({ id: packId })
-        .skills({ skillName })
-        ["auto-evolve"].patch({ enabled }),
-    ),
+  toggleSkillAutoEvolve: (packId: string, skillName: string, enabled: boolean) => {
+    const skill = client.api["skill-packs"]({ id: packId }).skills({ skillName });
+    return unwrap(skill["auto-evolve"].patch({ enabled }));
+  },
   pushSkillPack: (packId: string, commitMessage?: string) =>
     unwrap(
       client.api["skill-packs"]({ id: packId }).push.post(commitMessage ? { commitMessage } : {}),
