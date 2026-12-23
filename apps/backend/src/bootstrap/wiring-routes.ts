@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { chatUri } from "@chengchenccc/ahp-client";
 import type { FeatureSet } from "../app.js";
@@ -60,6 +60,7 @@ import {
   skillPackRoutes,
 } from "../features/skill-pack/index.js";
 import { type WikiService, wikiRoutes } from "../features/wiki/index.js";
+import { ConflictError, NotFoundError } from "../infra/domain-errors.js";
 import type { EntityLabelResolver } from "../infra/entity-labels.js";
 import type { wireOpsAndMcp } from "./wiring-ops-mcp.js";
 import type { wireWorkspaceAndRecall } from "./wiring-workspace.js";
@@ -283,6 +284,50 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
       labelResolver: entityLabels,
       listWorkspaces: () => codingWorkspaceReader.listWorkspaces(),
       listActiveRuns: () => codingWorkspaceReader.listActiveRuns(),
+      deleteWorkspace: async (workspaceId: string) => {
+        const row = db
+          .query(
+            "SELECT workspace_id, project_id, path, branch, status FROM workspace WHERE workspace_id = ? LIMIT 1",
+          )
+          .get(workspaceId) as {
+          workspace_id: string;
+          project_id: string;
+          path: string;
+          branch: string;
+          status: string;
+        } | null;
+        if (row?.status !== "open") {
+          throw new NotFoundError("workspace", workspaceId);
+        }
+        const activeRuns = await codingWorkspaceReader.listActiveRuns();
+        const busy = activeRuns.some(
+          (run) => run.workspaceRoot !== null && run.workspaceRoot === row.path,
+        );
+        if (busy) {
+          throw new ConflictError("Workspace has active agent runs; stop them first.");
+        }
+        let closedTerminals = 0;
+        for (const term of codingRegistry.list()) {
+          if (term.workspaceId === workspaceId || term.cwd === row.path) {
+            codingRegistry.close(term.terminalId);
+            closedTerminals += 1;
+          }
+        }
+        if (row.path && existsSync(row.path)) {
+          const mirrorPath = join(config.dataDir, "projects", `${row.project_id}.git`);
+          if (existsSync(mirrorPath)) {
+            await Bun.$`git -C ${mirrorPath} worktree remove --force ${row.path}`.quiet().nothrow();
+            await Bun.$`git -C ${mirrorPath} worktree prune`.quiet().nothrow();
+          }
+          if (existsSync(row.path)) {
+            rmSync(row.path, { recursive: true, force: true });
+          }
+        }
+        db.query(
+          "UPDATE workspace SET status = 'released', updated_at = ? WHERE workspace_id = ?",
+        ).run(Date.now(), workspaceId);
+        return { deleted: true as const, closedTerminals };
+      },
       requirementOfConversation: (conversationId: string) => {
         const row = db
           .query(

@@ -988,6 +988,11 @@ export function CodingPage() {
           activeTerminalId={active?.terminalId ?? null}
           onSelect={selectScope}
           onFocus={focusTerminal}
+          onWorkspaceDeleted={(workspaceId) => {
+            if (selected?.workspaceId === workspaceId) {
+              setSelected(null);
+            }
+          }}
         />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">{main}</main>
       </div>

@@ -1,10 +1,17 @@
 "use client";
 
-import { type EditorGraph, toEditorGraph, type WorkflowNode } from "@chengchenccc/workflow";
-import { ArrowLeft, Code2, FlaskConical, Pencil, Play } from "lucide-react";
+import {
+  type EditorGraph,
+  toEditorGraph,
+  type WorkflowDefinition,
+  type WorkflowNode,
+} from "@chengchenccc/workflow";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Code2, FlaskConical, Pencil, Play, Save } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Note, PanelCell, PanelRow, PanelTable } from "@/components/ops/kit";
 import { TargetEvalStrip } from "@/components/ops/TargetEvalStrip";
 import { Page, PageBody, PageHeader } from "@/components/page";
@@ -24,12 +31,13 @@ import {
 } from "@/features/workflow/list-facts";
 import { type OverviewTab, overviewTabOf } from "@/features/workflow/overview-tab";
 import { definitionOf, sameDefinition } from "@/features/workflow/proposal-draft";
-import type { WorkflowDefinitionRow } from "@/lib/api";
+import { workflowKeys } from "@/features/workflow/queries";
+import { api, type WorkflowDefinitionRow } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { formatNextRun, nextCronRun } from "./cron-next";
 import { ExecutionRowsList } from "./ExecutionRowsList";
 import { RunWorkflowDialog } from "./RunWorkflowDialog";
-import { describeCron } from "./TriggerPanel";
+import { TriggerPanel } from "./TriggerPanel";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 
 const ALERT_CLASS = "rounded-[9px] border px-[15px] py-[13px] text-xs leading-relaxed";
@@ -76,6 +84,33 @@ export function WorkflowOverview({ workflowId, raw, row, initialTab }: WorkflowO
   const executionsQuery = useWorkflowExecutions(workflowId);
   const executions = executionsQuery.data?.executions ?? [];
   const definition = useMemo(() => definitionOf(raw), [raw]);
+  const qc = useQueryClient();
+  const [triggerDraft, setTriggerDraft] = useState<WorkflowDefinition | null>(definition);
+  const [savingTriggers, setSavingTriggers] = useState(false);
+  useEffect(() => {
+    setTriggerDraft(definition);
+  }, [definition]);
+  const triggersDirty =
+    definition !== null &&
+    triggerDraft !== null &&
+    JSON.stringify(definition.triggers ?? []) !== JSON.stringify(triggerDraft.triggers ?? []);
+
+  async function saveTriggers(): Promise<void> {
+    if (!triggerDraft || savingTriggers) return;
+    setSavingTriggers(true);
+    try {
+      await api.saveWorkflowDefinition(workflowId, { ...triggerDraft });
+      toast.success(t("Triggers saved"));
+      void qc.invalidateQueries({ queryKey: workflowKeys.all });
+      router.refresh();
+    } catch (err) {
+      toast.error(t("Save failed"), {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSavingTriggers(false);
+    }
+  }
 
   useEffect(() => {
     if (definition === null) {
@@ -371,42 +406,44 @@ export function WorkflowOverview({ workflowId, raw, row, initialTab }: WorkflowO
         {tab === "triggers" && (
           <div className="space-y-5">
             <section className="space-y-3">
-              <h2 className="text-sm font-[550] text-(--ink-strong)">{t("Saved schedules")}</h2>
-              <PanelTable
-                label={t("Saved schedules")}
-                columns={[t("Schedule"), t("State"), t("Next run"), t("Cron")]}
-              >
-                {schedules.length === 0 && (
-                  <PanelRow>
-                    <PanelCell label={t("Schedule")}>{t("No schedule is saved.")}</PanelCell>
-                    <PanelCell label={t("State")}>
-                      <Badge variant="secondary">{t("Manual")}</Badge>
-                    </PanelCell>
-                    <PanelCell label={t("Next run")}>—</PanelCell>
-                    <PanelCell label={t("Cron")}>—</PanelCell>
-                  </PanelRow>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-[550] text-(--ink-strong)">{t("Saved schedules")}</h2>
+                {triggerDraft !== null && (
+                  <div className="flex items-center gap-2">
+                    {triggersDirty && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={savingTriggers}
+                        onClick={() => setTriggerDraft(definition)}
+                      >
+                        {t("Reset")}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={!triggersDirty || savingTriggers}
+                      onClick={() => void saveTriggers()}
+                    >
+                      <Save className="size-3.5" />
+                      {savingTriggers ? t("Saving…") : t("Save triggers")}
+                    </Button>
+                  </div>
                 )}
-                {schedules.map((schedule, index) => {
-                  const on = schedule.enabled !== false;
-                  const at = nextCronRun(schedule.cron);
-                  return (
-                    <PanelRow key={`${schedule.cron}-${index}`}>
-                      <PanelCell label={t("Schedule")}>{describeCron(schedule.cron)}</PanelCell>
-                      <PanelCell label={t("State")}>
-                        <Badge variant={on ? "default" : "secondary"}>
-                          {on ? t("On") : t("Off")}
-                        </Badge>
-                      </PanelCell>
-                      <PanelCell label={t("Next run")} className="font-mono">
-                        {at === null ? t("Not computable") : formatNextRun(at)}
-                      </PanelCell>
-                      <PanelCell label={t("Cron")} className="font-mono">
-                        {schedule.cron}
-                      </PanelCell>
-                    </PanelRow>
-                  );
-                })}
-              </PanelTable>
+              </div>
+              {triggerDraft !== null ? (
+                <div className="rounded-xl border border-(--hairline) bg-(--panel) p-4">
+                  <TriggerPanel definition={triggerDraft} onChange={setTriggerDraft} />
+                </div>
+              ) : (
+                <p className="text-xs text-(--mute)">
+                  {t(
+                    "This file is not a workflow definition: it has no list of nodes and edges. The DSL tab shows it as it was read.",
+                  )}
+                </p>
+              )}
             </section>
             <section className="space-y-3">
               <h2 className="text-sm font-[550] text-(--ink-strong)">{t("Ways to start")}</h2>
@@ -441,11 +478,6 @@ export function WorkflowOverview({ workflowId, raw, row, initialTab }: WorkflowO
                 </PanelRow>
               </PanelTable>
             </section>
-            <Note>
-              {t(
-                "Turning a schedule on or off, or changing it, is an edit: it is saved with the definition in the editor, never from this page.",
-              )}
-            </Note>
           </div>
         )}
 

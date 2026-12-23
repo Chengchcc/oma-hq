@@ -77,3 +77,17 @@ export function useLaunchHarness() {
 export function useLaunchOma() {
   return useTerminalMutation((id: string) => api.launchOmaInTerminal(id));
 }
+
+export function useDeleteCodingWorkspace() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (workspaceId: string) => api.deleteCodingWorkspace(workspaceId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: codingKeys.all });
+    },
+    onError: (err) =>
+      toast.error("Workspace deletion failed", {
+        description: err instanceof Error ? err.message : "Unknown error",
+      }),
+  });
+}

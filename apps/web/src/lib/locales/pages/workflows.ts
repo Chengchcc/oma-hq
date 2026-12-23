@@ -462,4 +462,6 @@ export const workflowsZh: Record<string, string> = {
   "Leave blank to skip automatic git commit & push": "留空则不自动执行 git commit 与 push",
   "Publish note (optional)": "发布备注（可选）",
   "Short note recorded alongside the push": "随推送一并记录的简短说明",
+  "Save triggers": "保存触发器",
+  "Triggers saved": "触发器已保存",
 };

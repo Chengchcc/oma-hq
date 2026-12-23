@@ -102,4 +102,10 @@ export const codingZh: Record<string, string> = {
   "connecting…": "连接中……",
   "reconnecting…": "重新连接中……",
   "This context": "当前上下文",
+  "Delete workspace": "删除工作区",
+  "Stop active agent runs before deleting this workspace":
+    "请先停止该工作区正在运行的 Agent 任务再删除",
+  "Close open terminals and remove worktree {branch} ({project})?":
+    "关闭所有终端并移除工作树 {branch}（{project}）？",
+  "Workspace deleted": "工作区已删除",
 };

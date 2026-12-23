@@ -1,9 +1,10 @@
 "use client";
 
-import { GitBranchIcon, TerminalIcon } from "lucide-react";
+import { GitBranchIcon, TerminalIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { ProjectForm } from "@/components/ProjectForm";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm-dialog";
 import {
   Select,
   SelectContent,
@@ -16,7 +17,7 @@ import { useProjectList } from "@/features/projects/hooks";
 import { api, type CodingTerminalRow, type CodingWorkspaceRow, type ProjectRow } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { useSpawnTerminal } from "../hooks";
+import { useDeleteCodingWorkspace, useSpawnTerminal } from "../hooks";
 import { isTaskWorktreeCwd, type LocateSelection } from "../locate";
 
 export type CodingSelection = LocateSelection;
@@ -159,6 +160,7 @@ export function CodingRail({
   activeTerminalId,
   onSelect,
   onFocus,
+  onWorkspaceDeleted,
 }: {
   workspaces: CodingWorkspaceRow[];
   terminals: CodingTerminalRow[];
@@ -166,10 +168,13 @@ export function CodingRail({
   activeTerminalId: string | null;
   onSelect: (sel: CodingSelection) => void;
   onFocus: (sel: CodingSelection, terminalId: string) => void;
+  onWorkspaceDeleted?: (workspaceId: string) => void;
 }) {
   const projectsQuery = useProjectList();
   const agentsQuery = useAgentList();
   const spawn = useSpawnTerminal();
+  const deleteWorkspace = useDeleteCodingWorkspace();
+  const { confirm, dialog: confirmDialog } = useConfirm();
   const projects = projectsQuery.data === undefined ? [] : projectsQuery.data.projects;
   const agents = agentsQuery.data ?? [];
 
@@ -245,51 +250,87 @@ export function CodingRail({
                 <div
                   key={ws.workspaceId}
                   className={cn(
-                    "rounded-lg border transition-colors",
+                    "group rounded-lg border transition-colors",
                     isSelected
                       ? "border-(--primary)/40 bg-(--panel2)/80"
                       : "border-transparent bg-(--canvas-soft)/40 hover:border-(--hairline)",
                   )}
                 >
-                  <Button
-                    variant="ghost"
-                    onClick={() => openWorkspace(ws)}
-                    title={`${ws.branch} (${ws.path})`}
-                    className="h-auto w-full items-start justify-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-normal hover:bg-transparent"
-                  >
-                    <span
-                      className={cn("mt-0.5 shrink-0", dot.cls)}
-                      title={dot.label ? t(dot.label) : ""}
+                  <div className="flex items-start gap-1">
+                    <Button
+                      variant="ghost"
+                      onClick={() => openWorkspace(ws)}
+                      title={`${ws.branch} (${ws.path})`}
+                      className="h-auto min-w-0 flex-1 items-start justify-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-normal hover:bg-transparent"
                     >
-                      {dot.mark}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-(--ink)">{title}</span>
-                      <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-(--mute)">
-                        <GitBranchIcon className="size-2.5 shrink-0" />
-                        <span className="truncate">
-                          {ws.projectName}
-                          {showBranchInSubtitle
-                            ? ` · ${ws.worktreeReady ? compactBranch : t("not ready")}`
-                            : ws.worktreeReady
-                              ? ""
-                              : ` · ${t("not ready")}`}
+                      <span
+                        className={cn("mt-0.5 shrink-0", dot.cls)}
+                        title={dot.label ? t(dot.label) : ""}
+                      >
+                        {dot.mark}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-(--ink)">{title}</span>
+                        <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-(--mute)">
+                          <GitBranchIcon className="size-2.5 shrink-0" />
+                          <span className="truncate">
+                            {ws.projectName}
+                            {showBranchInSubtitle
+                              ? ` · ${ws.worktreeReady ? compactBranch : t("not ready")}`
+                              : ws.worktreeReady
+                                ? ""
+                                : ` · ${t("not ready")}`}
+                          </span>
+                          {ws.ahead > 0 ? (
+                            <span className="shrink-0 font-mono text-(--primary)">↑{ws.ahead}</span>
+                          ) : null}
                         </span>
-                        {ws.ahead > 0 ? (
-                          <span className="shrink-0 font-mono text-(--primary)">↑{ws.ahead}</span>
+                        {ws.pendingActionCount > 0 ? (
+                          <span className="mt-1 inline-block rounded-full border border-(--warn)/40 bg-(--warn)/10 px-1.5 py-0.5 text-[9px] font-medium text-(--warn)">
+                            {t("Approval needed")} ({ws.pendingActionCount})
+                          </span>
+                        ) : ws.activeRuns.length > 0 ? (
+                          <span className="mt-1 inline-block rounded-full border border-(--primary)/35 bg-(--primary)/10 px-1.5 py-0.5 text-[9px] font-medium text-(--primary)">
+                            {t("Worker active")}
+                          </span>
                         ) : null}
                       </span>
-                      {ws.pendingActionCount > 0 ? (
-                        <span className="mt-1 inline-block rounded-full border border-(--warn)/40 bg-(--warn)/10 px-1.5 py-0.5 text-[9px] font-medium text-(--warn)">
-                          {t("Approval needed")} ({ws.pendingActionCount})
-                        </span>
-                      ) : ws.activeRuns.length > 0 ? (
-                        <span className="mt-1 inline-block rounded-full border border-(--primary)/35 bg-(--primary)/10 px-1.5 py-0.5 text-[9px] font-medium text-(--primary)">
-                          {t("Worker active")}
-                        </span>
-                      ) : null}
-                    </span>
-                  </Button>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={deleteWorkspace.isPending || ws.activeRuns.length > 0}
+                      title={
+                        ws.activeRuns.length > 0
+                          ? t("Stop active agent runs before deleting this workspace")
+                          : t("Delete workspace")
+                      }
+                      aria-label={t("Delete workspace")}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const ok = await confirm({
+                          title: t("Delete workspace"),
+                          description: t(
+                            "Close open terminals and remove worktree {branch} ({project})?",
+                            { branch: ws.branch, project: ws.projectName },
+                          ),
+                          confirmText: t("Delete"),
+                          destructive: true,
+                        });
+                        if (!ok) return;
+                        deleteWorkspace.mutate(ws.workspaceId, {
+                          onSuccess: () => {
+                            toast.success(t("Workspace deleted"));
+                            onWorkspaceDeleted?.(ws.workspaceId);
+                          },
+                        });
+                      }}
+                      className="mt-1.5 mr-1 shrink-0 text-(--faint) opacity-60 transition-opacity hover:text-(--err) group-hover:opacity-100"
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </div>
                   {children.length > 0 ? (
                     <ul className="space-y-0.5 border-t border-(--hairline)/60 px-2 py-1.5">
                       {children.map((term) => {
@@ -432,6 +473,7 @@ export function CodingRail({
           })}
         </div>
       )}
+      {confirmDialog}
     </aside>
   );
 }

@@ -65,6 +65,8 @@ export interface CodingRoutesDeps {
   listWorkspaces?: () => Promise<CodingWorkspaceSummary[]>;
   /** ADR 0083 D2: active ACP runs for per-terminal anti-collision banners. */
   listActiveRuns?: () => Promise<CodingActiveRun[]>;
+  /** Delete/release a requirement workspace, closing its PTYs and removing its worktree. */
+  deleteWorkspace?: (workspaceId: string) => Promise<{ deleted: true; closedTerminals: number }>;
 }
 
 interface WsIn {
@@ -146,6 +148,18 @@ export function codingRoutes(deps: CodingRoutesDeps) {
     .get("/api/coding/workspaces", async () => ({
       workspaces: deps.listWorkspaces ? await deps.listWorkspaces() : [],
     }))
+    .delete("/api/coding/workspaces/:workspaceId", async ({ params: { workspaceId } }) => {
+      if (!deps.deleteWorkspace) {
+        return Response.json({ error: "workspace deletion not configured" }, { status: 404 });
+      }
+      try {
+        return await deps.deleteWorkspace(workspaceId);
+      } catch (err) {
+        const mapped = mapDomainError(err);
+        if (mapped) return mapped;
+        throw err;
+      }
+    })
     .get(
       "/api/coding/terminals",
       async ({ query }) => {

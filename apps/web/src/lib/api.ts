@@ -521,6 +521,8 @@ export const api = {
   // Coding terminals & workspaces (Herdr-style worktree PTYs)
   listCodingWorkspaces: (signal?: AbortSignal) =>
     unwrap(client.api.coding.workspaces.get(signal ? { fetch: { signal } } : undefined)),
+  deleteCodingWorkspace: (workspaceId: string) =>
+    unwrap(client.api.coding.workspaces({ workspaceId }).delete()),
   listCodingTerminals: (signal?: AbortSignal) =>
     unwrap(client.api.coding.terminals.get(signal ? { fetch: { signal } } : undefined)),
   spawnCodingTerminal: (body: Parameters<typeof client.api.coding.terminals.post>[0]) =>
