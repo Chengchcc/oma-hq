@@ -393,4 +393,20 @@ export const evalsZh: Record<string, string> = {
   "Compare selected": "对比已选实验",
   "Select for A/B comparison": "勾选用于 A/B 对比",
   "Comparing two selected experiments": "正在对比已勾选的两次实验",
+  "Apply SKILL.md": "采纳 SKILL.md 到线上",
+  "Apply winning SKILL.md": "采纳胜出的 SKILL.md",
+  "Overwrite {name}'s live SKILL.md with the verified draft from this experiment?":
+    "用本次实验验证通过的草案覆盖 {name} 线上的 SKILL.md？",
+  "SKILL.md applied to {name}": "已将 SKILL.md 应用到 {name}",
+  "Failed to apply SKILL.md": "应用 SKILL.md 失败",
+  "Production Failure Inbox": "线上错题本",
+  "Recent thumbs-down and failed runs ready to turn into regression cases":
+    "近 7 天线上差评与失败记录，可一键收进黄金集作为回归用例",
+  "Thumbs down": "用户差评",
+  "Workflow failed": "工作流失败",
+  "Run failed": "运行失败",
+  "Add to Golden Set": "收进黄金集",
+  "Added to Golden Set {suite}": "已收进黄金集 {suite}",
+  "Failed to add to Golden Set": "收进黄金集失败",
+  "New: {id}": "新建：{id}",
 };

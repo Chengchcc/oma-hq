@@ -34,6 +34,8 @@ import { useAgentList } from "@/features/agents/hooks";
 import { useAllConversations } from "@/features/conversations/hooks";
 import { filterWorkConversations } from "@/features/conversations/overview";
 import { SavedSection } from "@/features/conversations/SavedSection";
+import { evalFailureInboxQuery } from "@/features/ops/eval-queries";
+import { telemetrySummaryQuery } from "@/features/ops/queries";
 import {
   useCancelReminder,
   useCreateReminder,
@@ -396,6 +398,15 @@ export default function TodayPage() {
   const agentsQuery = useAgentList();
   const conversationsQuery = useAllConversations();
   const requirementsQuery = useRequirements();
+  const telemetryQuery = useQuery(telemetrySummaryQuery());
+  const failureInboxQuery = useQuery(evalFailureInboxQuery({ days: 1, limit: 20 }));
+  const telemetry24h = telemetryQuery.data;
+  const totalRuns24h = telemetry24h?.runs ?? 0;
+  const failedRuns24h = telemetry24h?.failures?.length ?? 0;
+  const successRate24h =
+    totalRuns24h > 0 ? Math.round(((totalRuns24h - failedRuns24h) / totalRuns24h) * 100) : null;
+  const costUsd24h = telemetry24h?.costUsd ?? 0;
+  const newInboxCount = failureInboxQuery.data?.items.length ?? 0;
   const dayIndex = useDayIndex();
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
@@ -499,6 +510,56 @@ export default function TodayPage() {
             label={t("Unread results")}
             highlight={!loading && zones.results.length > 0 ? "primary" : "default"}
           />
+        </div>
+
+        {/* 24h Operations Digest strip */}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/6 bg-(--panel) px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-(--faint)">
+              {t("24h digest")}
+            </span>
+            <span className="text-(--mute)">
+              {t("Runs")}:{" "}
+              <strong className="font-mono text-(--ink-strong) tabular-nums">
+                {telemetryQuery.isSuccess ? totalRuns24h : dash}
+              </strong>
+            </span>
+            <span className="text-(--mute)">
+              {t("Success rate")}:{" "}
+              <strong
+                className={cn(
+                  "font-mono tabular-nums",
+                  successRate24h !== null && successRate24h < 85
+                    ? "text-(--warn)"
+                    : "text-(--ink-strong)",
+                )}
+              >
+                {successRate24h !== null ? `${successRate24h}%` : dash}
+              </strong>
+            </span>
+            <span className="text-(--mute)">
+              {t("Spend")}:{" "}
+              <strong className="font-mono text-(--ink-strong) tabular-nums">
+                {telemetryQuery.isSuccess ? `$${costUsd24h.toFixed(4)}` : dash}
+              </strong>
+            </span>
+            <Link
+              href="/evals/golden-sets"
+              className={cn(
+                "inline-flex items-center gap-1 transition-colors hover:underline",
+                newInboxCount > 0 ? "text-(--warn)" : "text-(--mute)",
+              )}
+            >
+              {t("Failure inbox (24h)")}:{" "}
+              <strong className="font-mono tabular-nums">
+                {failureInboxQuery.isSuccess ? newInboxCount : dash}
+              </strong>
+            </Link>
+          </div>
+          <Link href="/system" className={TEXT_LINK}>
+            {t("Observability")}
+            <ArrowUpRight className="size-3" />
+          </Link>
         </div>
 
         {/* Onboarding explainer only shown when workspace has zero sessions and zero active goals */}

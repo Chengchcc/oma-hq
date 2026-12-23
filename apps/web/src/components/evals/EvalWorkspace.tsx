@@ -21,6 +21,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { FailureInboxPanel } from "@/components/evals/FailureInboxPanel";
 import {
   GoldenSetImportWizard,
   type ImportSourceKind,
@@ -509,6 +510,16 @@ export function EvalWorkspace({
       toast.error(err instanceof Error ? err.message : t("Failed to apply workflow draft")),
   });
 
+  const adoptSkillMutation = useMutation({
+    mutationFn: (input: { skillName: string; content: string }) => api.adoptEvalSkill(input),
+    onSuccess: (res) => {
+      toast.success(t("SKILL.md applied to {name}", { name: res.skillName }));
+      void queryClient.invalidateQueries({ queryKey: ["evals", "skill-source", res.skillName] });
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : t("Failed to apply SKILL.md")),
+  });
+
   const catalogModels = useMemo<EvalCatalogModelOption[]>(() => {
     const out: EvalCatalogModelOption[] = [];
     for (const p of modelsQuery.data?.providers ?? []) {
@@ -572,6 +583,18 @@ export function EvalWorkspace({
     if (ok) adoptWorkflowDraftMutation.mutate({ workflowId, proposal });
   }
 
+  async function handleAdoptSkill(skillName: string, content: string) {
+    const ok = await confirm({
+      title: t("Apply winning SKILL.md"),
+      description: t(
+        "Overwrite {name}'s live SKILL.md with the verified draft from this experiment?",
+        { name: skillName },
+      ),
+      confirmText: t("Apply"),
+    });
+    if (ok) adoptSkillMutation.mutate({ skillName, content });
+  }
+
   function renderAdoptButtons(run: EvalRunRow, regressions = 0) {
     if (run.status !== "completed" || regressions > 0) return null;
     const buttons: React.ReactNode[] = [];
@@ -605,6 +628,21 @@ export function EvalWorkspace({
         >
           <CheckCircle2 className="size-3.5" />
           {t("Apply SOUL.md")}
+        </Button>,
+      );
+    }
+
+    if (run.targetKind === "skill" && run.promptOverride) {
+      buttons.push(
+        <Button
+          key="adopt-skill"
+          type="button"
+          size="sm"
+          disabled={adoptSkillMutation.isPending}
+          onClick={() => void handleAdoptSkill(run.targetRef, run.promptOverride!)}
+        >
+          <CheckCircle2 className="size-3.5" />
+          {t("Apply SKILL.md")}
         </Button>,
       );
     }
@@ -980,6 +1018,12 @@ export function EvalWorkspace({
       <PageBody className="space-y-5">
         {mode === "golden-sets" ? (
           <>
+            <FailureInboxPanel
+              suites={allSuites}
+              onPromoted={() => {
+                void queryClient.invalidateQueries({ queryKey: evalKeys.suites() });
+              }}
+            />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {kindFilters.map((f) => (

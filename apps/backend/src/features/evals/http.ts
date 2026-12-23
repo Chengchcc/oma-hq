@@ -8,6 +8,20 @@ export function evalRoutes(svc: EvalService) {
   return (
     new Elysia()
       .get("/api/eval-suites", () => ({ suites: svc.listSuites() }))
+      .get(
+        "/api/eval-suites/failure-inbox",
+        ({ query }) =>
+          svc.listFailureInbox({
+            days: query.days ? Number(query.days) : undefined,
+            limit: parseBoundedLimit(query.limit, 30, 100),
+          }),
+        {
+          query: t.Object({
+            days: t.Optional(t.String()),
+            limit: t.Optional(t.String()),
+          }),
+        },
+      )
       .get("/api/eval-suites/:suiteId", ({ params: { suiteId } }) => svc.getSuite(suiteId))
       .put(
         "/api/eval-suites/:suiteId",
@@ -150,6 +164,20 @@ export function evalRoutes(svc: EvalService) {
               useAi: t.Optional(t.Boolean()),
             }),
           ),
+        },
+      )
+      .post(
+        "/api/eval-suites/adopt-skill",
+        ({ body }) =>
+          svc.adoptSkillSource({
+            skillName: body.skillName,
+            content: body.content,
+          }),
+        {
+          body: t.Object({
+            skillName: t.String({ minLength: 1 }),
+            content: t.String({ minLength: 1 }),
+          }),
         },
       )
       .post(

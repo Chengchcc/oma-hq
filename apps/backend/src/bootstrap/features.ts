@@ -700,6 +700,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     reminderSvc,
     opsSvc,
     opsStore: services.opsStore,
+    aiAdvisor,
     evalSvc,
     agentRunPort,
     agentRunService,

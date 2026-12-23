@@ -100,7 +100,12 @@ export function WorkflowOverview({ workflowId, raw, row, initialTab }: WorkflowO
     setSavingTriggers(true);
     try {
       await api.saveWorkflowDefinition(workflowId, { ...triggerDraft });
-      toast.success(t("Triggers saved"));
+      toast.success(t("Triggers saved"), {
+        action: {
+          label: t("Run regression"),
+          onClick: () => router.push(`/evals?kind=workflow&ref=${encodeURIComponent(workflowId)}`),
+        },
+      });
       void qc.invalidateQueries({ queryKey: workflowKeys.all });
       router.refresh();
     } catch (err) {

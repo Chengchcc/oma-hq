@@ -31,6 +31,7 @@ export const PROPOSAL_KINDS: readonly ProposalKindName[] = [
   "workflow_definition",
   "project_creation",
   "project_update",
+  "skill_evolve",
 ];
 
 export const PROPOSAL_KIND_LABELS: Record<ProposalKindName, string> = {
@@ -38,6 +39,7 @@ export const PROPOSAL_KIND_LABELS: Record<ProposalKindName, string> = {
   workflow_definition: "Workflow definition",
   project_creation: "New project",
   project_update: "Project change",
+  skill_evolve: "Skill auto-evolve",
 };
 
 /** The editor that owns a proposal's target. An `agent_config` proposal is reviewed in the

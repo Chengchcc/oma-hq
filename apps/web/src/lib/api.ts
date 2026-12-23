@@ -18,7 +18,8 @@ export type ProposalKindName =
   | "agent_config"
   | "workflow_definition"
   | "project_creation"
-  | "project_update";
+  | "project_update"
+  | "skill_evolve";
 export type PendingProposalRow = NonNullable<ApiReturn<typeof api.getPendingProposal>["proposal"]>;
 export type ConversationProposalRow = ApiReturn<
   typeof api.listConversationProposals
@@ -65,6 +66,7 @@ export type TriageItemRow = TriageImportResponse["items"][number];
 export type BatchSynthesisResponse = ApiReturn<typeof api.synthesizeEvalBatch>;
 export type GeneratedSkillCasesResponse = ApiReturn<typeof api.generateSkillCases>;
 export type EvalSkillSourceResponse = ApiReturn<typeof api.getEvalSkillSource>;
+export type FailureInboxItemRow = ApiReturn<typeof api.getEvalFailureInbox>["items"][number];
 export type AutoTuneResponse = ApiReturn<typeof api.autoTuneEvalRun>;
 export type ForkComparisonResponse = ApiReturn<typeof api.getForkComparison>;
 export type RunDiagnosisResponse = ApiReturn<typeof api.diagnoseRun>;
@@ -449,6 +451,17 @@ export const api = {
   }) => unwrap(client.api["eval-suites"]["generate-skill-cases"].post(body)),
   getEvalSkillSource: (skillName: string) =>
     unwrap(client.api["eval-skills"]({ skillName }).source.get()),
+  adoptEvalSkill: (body: { skillName: string; content: string }) =>
+    unwrap(client.api["eval-suites"]["adopt-skill"].post(body)),
+  getEvalFailureInbox: (params?: { days?: number; limit?: number }) =>
+    unwrap(
+      client.api["eval-suites"]["failure-inbox"].get({
+        query: {
+          ...(params?.days !== undefined ? { days: String(params.days) } : {}),
+          ...(params?.limit !== undefined ? { limit: String(params.limit) } : {}),
+        },
+      }),
+    ),
   getForkComparison: (conversationId: string) =>
     unwrap(client.api.conversations({ id: conversationId })["fork-comparison"].get()),
   proposeForkKnobs: (conversationId: string) =>
@@ -548,6 +561,20 @@ export const api = {
   syncSkillPack: (id: string, confirm = false) =>
     unwrap(client.api["skill-packs"]({ id }).sync.post({ confirm })),
   deleteSkillPack: (id: string) => unwrap(client.api["skill-packs"]({ id }).delete()),
+  draftSkill: (body: { goal: string; nameHint?: string; autoEvolve?: boolean; useAi?: boolean }) =>
+    unwrap(client.api["skill-packs"]["draft-skill"].post(body)),
+  createSkillInPack: (packId: string, body: { skillName: string; content: string }) =>
+    unwrap(client.api["skill-packs"]({ id: packId }).skills.post(body)),
+  toggleSkillAutoEvolve: (packId: string, skillName: string, enabled: boolean) =>
+    unwrap(
+      client.api["skill-packs"]({ id: packId })
+        .skills({ skillName })
+        ["auto-evolve"].patch({ enabled }),
+    ),
+  pushSkillPack: (packId: string, commitMessage?: string) =>
+    unwrap(
+      client.api["skill-packs"]({ id: packId }).push.post(commitMessage ? { commitMessage } : {}),
+    ),
   getAgentSkillPacks: (agentId: string) =>
     unwrap(client.api.agents({ id: agentId })["skill-packs"].get()),
   setAgentSkillPacks: (agentId: string, body: { packIds: string[] }) =>

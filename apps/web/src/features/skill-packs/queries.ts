@@ -4,6 +4,8 @@ import type { SkillCommand } from "@/lib/slash-commands";
 import type { PackCheck } from "./pack-model";
 import { skillPackKeys } from "./query-keys";
 
+export { skillPackKeys };
+
 export function skillPackListQuery() {
   return {
     queryKey: skillPackKeys.list(),

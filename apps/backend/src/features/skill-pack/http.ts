@@ -6,9 +6,20 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { Elysia, t } from "elysia";
+import type { AiJsonAdvisor } from "../../infra/ai-advisor.js";
+import { materializeBuiltinRoleViews } from "./builtin-roles.js";
+import {
+  draftSkillWithAdvisor,
+  pushGitPack,
+  readPackSkillAutoEvolve,
+  sanitizeSkillSlug,
+  setAutoEvolveFlag,
+  writeSkillToPack,
+} from "./creator.js";
 import type { SkillPackRow } from "./entities.js";
 import { installPath, posixSkillRoot } from "./entities.js";
 import { nodeFsAdapter } from "./fs-adapter.js";
@@ -38,7 +49,11 @@ function toPackResponse(row: SkillPackRow) {
 
 // ─── Elysia plugin ────────────────────────────────────────────────────────────────
 
-export function skillPackRoutes(svc: SkillPackService, dataDir: string) {
+export function skillPackRoutes(
+  svc: SkillPackService,
+  dataDir: string,
+  opts?: { advisor?: AiJsonAdvisor | null; builtinSkillsDir?: string },
+) {
   const listAll = async () => {
     const rows = await svc.port.list();
     return rows.map(toPackResponse);
@@ -138,17 +153,140 @@ export function skillPackRoutes(svc: SkillPackService, dataDir: string) {
       }
     })
 
+    .post(
+      "/api/skill-packs/draft-skill",
+      async ({ body }) =>
+        draftSkillWithAdvisor(
+          {
+            goal: body.goal,
+            nameHint: body.nameHint,
+            autoEvolve: body.autoEvolve,
+            useAi: body.useAi,
+          },
+          opts?.advisor ?? null,
+        ),
+      {
+        body: t.Object({
+          goal: t.String({ minLength: 1 }),
+          nameHint: t.Optional(t.String()),
+          autoEvolve: t.Optional(t.Boolean()),
+          useAi: t.Optional(t.Boolean()),
+        }),
+      },
+    )
+
     .get("/api/skill-packs/:id/skills", async ({ params: { id } }) => {
       // Elysia decodes %2F inside path params — without this gate "../" in
       // :id walks and reads arbitrary directories.
       assertSafeEntry(id);
-      const skills = buildSkillIndex([join(posixSkillRoot(dataDir), id)]);
+      const packDir = join(posixSkillRoot(dataDir), id);
+      const skills = buildSkillIndex([packDir]);
       return skills.map((s) => ({
         name: s.name,
         description: s.description,
         dir: s.relativePath,
+        autoEvolve: readPackSkillAutoEvolve(packDir, s.relativePath),
       }));
     })
+
+    .post(
+      "/api/skill-packs/:id/skills",
+      async ({ params: { id }, body, set }) => {
+        assertSafeEntry(id);
+        const pack = await svc.port.get(id);
+        if (!pack) {
+          set.status = 404;
+          return { error: `Skill pack "${id}" not found` };
+        }
+        const slug = sanitizeSkillSlug(body.skillName);
+        if (!slug) {
+          set.status = 400;
+          return { error: "Invalid skillName" };
+        }
+        const packDir = installPath(dataDir, id);
+        const written = writeSkillToPack(packDir, slug, body.content);
+        if (id === "builtin" && opts?.builtinSkillsDir) {
+          writeSkillToPack(opts.builtinSkillsDir, slug, body.content);
+          materializeBuiltinRoleViews(opts.builtinSkillsDir, dataDir);
+        }
+        set.status = 201;
+        return { ok: true as const, packId: id, skillName: slug, relPath: written.relPath };
+      },
+      {
+        body: t.Object({
+          skillName: t.String({ minLength: 1 }),
+          content: t.String({ minLength: 1 }),
+        }),
+      },
+    )
+
+    .patch(
+      "/api/skill-packs/:id/skills/:skillName/auto-evolve",
+      async ({ params: { id, skillName }, body, set }) => {
+        assertSafeEntry(id);
+        const packDir = installPath(dataDir, id);
+        const skills = buildSkillIndex([packDir]);
+        const target = skillName.trim().toLowerCase();
+        const hit = skills.find(
+          (s) =>
+            s.name.toLowerCase() === target ||
+            s.relativePath.replace(/\/SKILL\.md$/i, "").toLowerCase() === target,
+        );
+        if (!hit) {
+          set.status = 404;
+          return { error: `Skill "${skillName}" not found in pack "${id}"` };
+        }
+        const absPath = join(packDir, hit.relativePath);
+        const nextContent = setAutoEvolveFlag(readFileSync(absPath, "utf8"), body.enabled);
+        writeFileSync(absPath, nextContent, "utf8");
+        if (id === "builtin" && opts?.builtinSkillsDir) {
+          const canonicalPath = join(opts.builtinSkillsDir, hit.relativePath);
+          if (existsSync(canonicalPath)) {
+            writeFileSync(canonicalPath, nextContent, "utf8");
+            materializeBuiltinRoleViews(opts.builtinSkillsDir, dataDir);
+          }
+        }
+        return { ok: true as const, packId: id, skillName: hit.name, autoEvolve: body.enabled };
+      },
+      {
+        body: t.Object({
+          enabled: t.Boolean(),
+        }),
+      },
+    )
+
+    .post(
+      "/api/skill-packs/:id/push",
+      async ({ params: { id }, body, set }) => {
+        assertSafeEntry(id);
+        const pack = await svc.port.get(id);
+        if (!pack) {
+          set.status = 404;
+          return { error: `Skill pack "${id}" not found` };
+        }
+        if (pack.sourceKind !== "git") {
+          set.status = 400;
+          return { error: "Only git skill packs can be pushed to a remote repository" };
+        }
+        try {
+          return pushGitPack(installPath(dataDir, id), {
+            commitMessage: body?.commitMessage,
+            remoteUrl: pack.sourceUrl,
+            ref: pack.versionRef,
+          });
+        } catch (err) {
+          set.status = 500;
+          return { error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+      {
+        body: t.Optional(
+          t.Object({
+            commitMessage: t.Optional(t.String()),
+          }),
+        ),
+      },
+    )
 
     .get(
       "/api/skill-packs/:id/files",

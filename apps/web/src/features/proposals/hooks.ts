@@ -35,6 +35,7 @@ export function useAdoptProposal() {
       void qc.invalidateQueries({ queryKey: ["agents"] });
       void qc.invalidateQueries({ queryKey: ["projects"] });
       void qc.invalidateQueries({ queryKey: ["workflow-definitions"] });
+      void qc.invalidateQueries({ queryKey: ["skill-packs"] });
       const summary =
         data && typeof data === "object" && "summary" in data && typeof data.summary === "string"
           ? data.summary

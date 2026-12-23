@@ -138,4 +138,36 @@ export const skillsZh: Record<string, string> = {
   "Not assigned to any member yet.": "还没有分配给任何成员。",
   Assigned: "已分配",
   "Remove {name}": "移除 {name}",
+  // Skill Creator, Git Push & Auto-Evolve
+  "Skill Creator": "Skill 创作器",
+  "Create Skill": "创建 Skill",
+  "Describe what the skill should do, assign it to a Skill Pack, and optionally generate starter Golden Set cases.":
+    "描述这个 Skill 要做什么、选择归属的 Skill 包，并可选自动生成配套黄金集验收题。",
+  "Target Skill Pack": "归属 Skill 包",
+  "Skill name (optional slug)": "Skill 名称（可选英文标识）",
+  "What should this skill do?": "这个 Skill 要做什么？",
+  "e.g. Turn raw meeting notes into a structured action list with owners and deadlines":
+    "例如：把原始会议纪要整理成带负责人和截止时间的结构化待办清单",
+  "Enable Auto-Evolve (propose SKILL.md improvements after failed/thumbs-down runs)":
+    "开启自进化（线上失败或差评后自动分析并提出 SKILL.md 优化提案）",
+  "Generate SKILL.md": "AI 生成 SKILL.md",
+  "Generated SKILL.md": "已生成 SKILL.md",
+  "Skill draft generated": "已生成 Skill 草案",
+  "Failed to draft skill": "生成 Skill 草案失败",
+  "Also create starter Golden Set ({n} cases) for With-vs-Bare verification":
+    "同时创建配套黄金集（{n} 道题），用于立即运行带/无 Skill 对比验证",
+  "Save to Skill Pack": "保存到 Skill 包",
+  "Skill {name} saved to {pack}": "已将 {name} 保存到 {pack}",
+  "Failed to save skill": "保存 Skill 失败",
+  "Push to Git": "推送到 Git",
+  "Push {name} to Git?": "将 {name} 推送到 Git 仓库？",
+  "Commits local skill changes in this pack and pushes them to the remote repository.":
+    "把该包下的本地 Skill 改动提交并推送到绑定的远端 Git 仓库。",
+  "Pushed to Git ({sha})": "已推送到 Git（{sha}）",
+  "Push failed": "推送失败",
+  "Auto-Evolve": "自进化",
+  "Auto-Evolve ON": "自进化已开",
+  "Auto-Evolve enabled for {name}": "已为 {name} 开启自进化",
+  "Auto-Evolve disabled for {name}": "已为 {name} 关闭自进化",
+  "Skill auto-evolve": "Skill 自进化优化",
 };

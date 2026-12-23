@@ -8,7 +8,8 @@ export type ProposalKind =
   | "agent_config"
   | "workflow_definition"
   | "project_creation"
-  | "project_update";
+  | "project_update"
+  | "skill_evolve";
 export type ProposalStatus = "pending" | "adopted" | "discarded";
 
 export interface PendingProposal {
@@ -32,7 +33,7 @@ export interface ConversationProposal extends PendingProposal {
 /** Concrete server-side side effect returned by `applyProposal` on adoption. */
 export interface ProposalApplyResult {
   readonly action: "created" | "updated" | "saved";
-  readonly resourceKind: "agent" | "project" | "workflow";
+  readonly resourceKind: "agent" | "project" | "workflow" | "skill";
   readonly resourceId: string;
   readonly label: string;
 }
@@ -55,6 +56,7 @@ const KINDS = [
   "workflow_definition",
   "project_creation",
   "project_update",
+  "skill_evolve",
 ] as const satisfies readonly ProposalKind[];
 
 /** A kind that came off the wire. Only the tools write proposals, so an unknown one is a bug or a

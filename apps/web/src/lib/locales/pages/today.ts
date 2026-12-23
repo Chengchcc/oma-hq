@@ -188,4 +188,6 @@ export const todayZh: Record<string, string> = {
   enabled: "已启用",
   paused: "已暂停",
   "a conversation that is no longer listed": "一个已不在列表中的会话",
+  "24h digest": "近 24 小时经营简报",
+  "Failure inbox (24h)": "近 24 小时待收错题",
 };

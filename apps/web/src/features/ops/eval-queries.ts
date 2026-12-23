@@ -94,3 +94,11 @@ export function useRunFeedback(params?: { runId?: string; workflowExecutionId?: 
     enabled: Boolean(params?.runId || params?.workflowExecutionId),
   });
 }
+
+export function evalFailureInboxQuery(params?: { days?: number; limit?: number }) {
+  return queryOptions({
+    queryKey: [...evalKeys.all, "failure-inbox", params ?? {}] as const,
+    queryFn: () => api.getEvalFailureInbox(params),
+    staleTime: 30_000,
+  });
+}

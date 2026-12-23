@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AiJsonAdvisor } from "../../infra/ai-advisor.js";
 import { openDb } from "../../infra/sqlite/db.js";
+import { materializeBuiltinRoleViews } from "../skill-pack/builtin-roles.js";
 import { EvalSqliteStore } from "./adapter-sqlite.js";
 import { type EvalCase, evalCaseFixtureSchema } from "./domain.js";
 import { gradeEvalTrial } from "./graders.js";
@@ -345,5 +346,117 @@ describe("Skill Input->Output & Artifact Evaluation", () => {
       autoApproveHuman: { approved: true, reviewerNote: "LGTM" },
     });
     expect(objParsed.autoApproveHuman).toEqual({ approved: true, reviewerNote: "LGTM" });
+  });
+
+  test("listFailureInbox returns unpromoted thumbs-down, failed runs, and failed workflows", () => {
+    const db = openDb(":memory:");
+    const suiteStore = createFsEvalSuiteStore(join(tmpDir, "suites-inbox"));
+    const sqliteStore = new EvalSqliteStore(db);
+    const now = Date.now();
+
+    db.run("PRAGMA foreign_keys = OFF");
+    db.run(
+      `INSERT INTO agent_run (run_id, branch_id, conversation_id, agent_id, model_ref, status, idempotency_key, config_revision, terminal_result, created_at)
+       VALUES ('run-fail-1', 'br-1', 'conv-1', 'default', '{"provider":"fake","model":"echo"}', 'failed', 'idem-1', 'rev-1', '{"error":"tool crashed"}', ?)`,
+      [now],
+    );
+    db.run(
+      `INSERT INTO workflow_execution (execution_id, workflow_id, definition, input, status, exit, created_at)
+       VALUES ('wf-fail-1', 'wiki-lint', '{}', '{"repo":"demo"}', 'failure', 'lint failed', ?)`,
+      [now],
+    );
+    db.run(
+      `INSERT INTO run_feedback (feedback_id, run_id, rating, tags_json, note, created_at, updated_at)
+       VALUES ('fb-1', 'run-fb-1', 'down', '["wrong"]', 'missed key detail', ?, ?)`,
+      [now, now],
+    );
+    db.run(
+      `INSERT INTO run_feedback (feedback_id, run_id, rating, tags_json, promoted_suite_id, promoted_case_id, created_at, updated_at)
+       VALUES ('fb-promoted', 'run-fail-2', 'down', '[]', 's1', 'c1', ?, ?)`,
+      [now, now],
+    );
+
+    const svc = createEvalService({
+      db,
+      suiteStore,
+      sqliteStore,
+      ulid: () => `id-${Math.random().toString(36).slice(2, 8)}`,
+      execution: {
+        runAgentCase: async () => {
+          throw new Error("unused");
+        },
+        runWorkflowCase: async () => {
+          throw new Error("unused");
+        },
+      },
+    });
+
+    const res = svc.listFailureInbox({ days: 7, limit: 20 });
+    expect(res.windowDays).toBe(7);
+    expect(res.items.map((i) => i.id).sort()).toEqual([
+      "fb:fb-1",
+      "run:run-fail-1",
+      "wf:wf-fail-1",
+    ]);
+    expect(res.items.find((i) => i.id === "run:run-fail-1")?.errorPreview).toContain(
+      "tool crashed",
+    );
+    expect(res.items.find((i) => i.id === "wf:wf-fail-1")?.targetRef).toBe("wiki-lint");
+    db.close();
+  });
+
+  test("adoptSkillSource writes SKILL.md and propagates builtin skill to canonical source & role views", async () => {
+    const db = openDb(":memory:");
+    const dataDir = join(tmpDir, "adopt-data");
+    const canonicalDir = join(tmpDir, "adopt-repo-skills");
+    const builtinPackDir = join(dataDir, "skill-packs", "builtin");
+    mkdirSync(join(canonicalDir, "demo-skill"), { recursive: true });
+    mkdirSync(join(builtinPackDir, "demo-skill"), { recursive: true });
+    const initial = "---\nname: demo-skill\ndescription: demo\n---\n# Old\n";
+    writeFileSync(join(canonicalDir, "demo-skill", "SKILL.md"), initial, "utf8");
+    writeFileSync(join(builtinPackDir, "demo-skill", "SKILL.md"), initial, "utf8");
+    materializeBuiltinRoleViews(canonicalDir, dataDir);
+
+    const svc = createEvalService({
+      db,
+      suiteStore: createFsEvalSuiteStore(join(tmpDir, "suites-adopt")),
+      sqliteStore: new EvalSqliteStore(db),
+      ulid: () => `id-${Math.random().toString(36).slice(2, 8)}`,
+      execution: {
+        runAgentCase: async () => {
+          throw new Error("unused");
+        },
+        runWorkflowCase: async () => {
+          throw new Error("unused");
+        },
+      },
+      skillSourceHooks: {
+        getSkillSource: async () => ({
+          packId: "builtin",
+          skillName: "demo-skill",
+          relPath: "demo-skill/SKILL.md",
+          absPath: join(builtinPackDir, "demo-skill", "SKILL.md"),
+          description: "demo",
+          content: initial,
+        }),
+        onSkillAdopted: (resolved, content) => {
+          writeFileSync(join(canonicalDir, resolved.relPath), content, "utf8");
+          materializeBuiltinRoleViews(canonicalDir, dataDir);
+        },
+      },
+    });
+
+    const updated = "---\nname: demo-skill\ndescription: demo\n---\n# New Winning Skill\n";
+    const res = await svc.adoptSkillSource({ skillName: "demo-skill", content: updated });
+    expect(res.ok).toBe(true);
+    expect(readFileSync(join(builtinPackDir, "demo-skill", "SKILL.md"), "utf8")).toBe(updated);
+    expect(readFileSync(join(canonicalDir, "demo-skill", "SKILL.md"), "utf8")).toBe(updated);
+    expect(
+      readFileSync(
+        join(dataDir, "skill-packs", ".builtin-by-role", "front", "demo-skill", "SKILL.md"),
+        "utf8",
+      ),
+    ).toBe(updated);
+    db.close();
   });
 });

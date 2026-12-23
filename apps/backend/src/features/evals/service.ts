@@ -162,6 +162,10 @@ export interface EvalServiceDeps {
   };
   readonly skillSourceHooks?: {
     readonly getSkillSource?: (skillName: string) => Promise<ResolvedSkillSource | null>;
+    readonly onSkillAdopted?: (
+      resolved: ResolvedSkillSource,
+      content: string,
+    ) => void | Promise<void>;
   };
   readonly autoTuneHooks?: {
     /** File a durable `agent_config` proposal for a verified winning Auto-Tune candidate. */
@@ -1747,6 +1751,234 @@ export function createEvalService(deps: EvalServiceDeps) {
         },
         deps.diagnoseHooks?.advisor ?? null,
       );
+    },
+
+    async adoptSkillSource(input: { skillName: string; content: string }) {
+      const name = input.skillName.trim();
+      if (!name) throw new ValidationError("skillName is required");
+      if (!input.content.trim()) throw new ValidationError("content is required");
+      const resolved = deps.skillSourceHooks?.getSkillSource
+        ? await deps.skillSourceHooks.getSkillSource(name)
+        : null;
+      if (!resolved) {
+        throw new NotFoundError("Skill", name);
+      }
+      writeFileSync(resolved.absPath, input.content, "utf8");
+      await deps.skillSourceHooks?.onSkillAdopted?.(resolved, input.content);
+      return {
+        ok: true as const,
+        skillName: resolved.skillName,
+        packId: resolved.packId,
+        skillPath: resolved.relPath,
+      };
+    },
+
+    listFailureInbox(input?: { days?: number; limit?: number }) {
+      const windowDays = Math.min(Math.max(input?.days ?? 7, 1), 30);
+      const limit = Math.min(Math.max(input?.limit ?? 30, 1), 100);
+      const sinceMs = Date.now() - windowDays * 24 * 3_600_000;
+      const db = deps.db;
+
+      type FailureInboxItem = {
+        id: string;
+        kind: "feedback_down" | "run_failed" | "workflow_failed";
+        targetKind: "agent" | "workflow";
+        targetRef: string;
+        runId: string | null;
+        workflowExecutionId: string | null;
+        inputPreview: string;
+        errorPreview: string | null;
+        note: string | null;
+        tags: string[];
+        createdAt: number;
+      };
+
+      const promotedRuns = new Set(
+        (
+          db
+            .query(
+              "SELECT run_id FROM run_feedback WHERE run_id IS NOT NULL AND promoted_suite_id IS NOT NULL",
+            )
+            .all() as Array<{ run_id: string }>
+        ).map((r) => r.run_id),
+      );
+      const promotedExecs = new Set(
+        (
+          db
+            .query(
+              "SELECT workflow_execution_id FROM run_feedback WHERE workflow_execution_id IS NOT NULL AND promoted_suite_id IS NOT NULL",
+            )
+            .all() as Array<{ workflow_execution_id: string }>
+        ).map((r) => r.workflow_execution_id),
+      );
+
+      const items: FailureInboxItem[] = [];
+      const seenRuns = new Set<string>();
+      const seenExecs = new Set<string>();
+
+      // 1) Unpromoted thumbs-down feedback
+      const downRows = db
+        .query(
+          `SELECT feedback_id, run_id, workflow_execution_id, tags_json, note, created_at
+           FROM run_feedback
+           WHERE rating = 'down' AND promoted_suite_id IS NULL AND created_at >= ?
+           ORDER BY created_at DESC LIMIT ?`,
+        )
+        .all(sinceMs, limit) as Array<{
+        feedback_id: string;
+        run_id: string | null;
+        workflow_execution_id: string | null;
+        tags_json: string;
+        note: string | null;
+        created_at: number;
+      }>;
+
+      for (const fb of downRows) {
+        let tags: string[] = [];
+        try {
+          tags = JSON.parse(fb.tags_json) as string[];
+        } catch {
+          tags = [];
+        }
+        if (fb.run_id) {
+          if (promotedRuns.has(fb.run_id) || seenRuns.has(fb.run_id)) continue;
+          seenRuns.add(fb.run_id);
+          const runRow = db
+            .query("SELECT agent_id, terminal_result FROM agent_run WHERE run_id = ?")
+            .get(fb.run_id) as {
+            agent_id: string;
+            terminal_result: string | null;
+          } | null;
+          let errorPreview: string | null = null;
+          if (runRow?.terminal_result) {
+            try {
+              const parsed = JSON.parse(runRow.terminal_result) as { error?: string };
+              if (typeof parsed.error === "string") errorPreview = parsed.error.slice(0, 220);
+            } catch {
+              /* ignore */
+            }
+          }
+          items.push({
+            id: `fb:${fb.feedback_id}`,
+            kind: "feedback_down",
+            targetKind: "agent",
+            targetRef: runRow?.agent_id ?? "default",
+            runId: fb.run_id,
+            workflowExecutionId: null,
+            inputPreview: "",
+            errorPreview,
+            note: fb.note,
+            tags,
+            createdAt: fb.created_at,
+          });
+        } else if (fb.workflow_execution_id) {
+          if (
+            promotedExecs.has(fb.workflow_execution_id) ||
+            seenExecs.has(fb.workflow_execution_id)
+          )
+            continue;
+          seenExecs.add(fb.workflow_execution_id);
+          const exRow = db
+            .query("SELECT workflow_id, input, exit FROM workflow_execution WHERE execution_id = ?")
+            .get(fb.workflow_execution_id) as {
+            workflow_id: string;
+            input: string | null;
+            exit: string | null;
+          } | null;
+          items.push({
+            id: `fb:${fb.feedback_id}`,
+            kind: "feedback_down",
+            targetKind: "workflow",
+            targetRef: exRow?.workflow_id ?? "workflow",
+            runId: null,
+            workflowExecutionId: fb.workflow_execution_id,
+            inputPreview: (exRow?.input ?? "{}").trim().slice(0, 220),
+            errorPreview: exRow?.exit ? exRow.exit.slice(0, 220) : null,
+            note: fb.note,
+            tags,
+            createdAt: fb.created_at,
+          });
+        }
+      }
+
+      // 2) Failed agent runs (excluding eval runs & already-seen)
+      const failedRuns = db
+        .query(
+          `SELECT run_id, agent_id, terminal_result, created_at
+           FROM agent_run
+           WHERE status = 'failed' AND created_at >= ?
+             AND run_id NOT IN (SELECT run_id FROM eval_case_result WHERE run_id IS NOT NULL)
+           ORDER BY created_at DESC LIMIT ?`,
+        )
+        .all(sinceMs, limit) as Array<{
+        run_id: string;
+        agent_id: string;
+        terminal_result: string | null;
+        created_at: number;
+      }>;
+      for (const r of failedRuns) {
+        if (promotedRuns.has(r.run_id) || seenRuns.has(r.run_id)) continue;
+        seenRuns.add(r.run_id);
+        let errorPreview: string | null = null;
+        if (r.terminal_result) {
+          try {
+            const parsed = JSON.parse(r.terminal_result) as { error?: string };
+            if (typeof parsed.error === "string") errorPreview = parsed.error.slice(0, 220);
+          } catch {
+            /* ignore */
+          }
+        }
+        items.push({
+          id: `run:${r.run_id}`,
+          kind: "run_failed",
+          targetKind: "agent",
+          targetRef: r.agent_id,
+          runId: r.run_id,
+          workflowExecutionId: null,
+          inputPreview: "",
+          errorPreview,
+          note: null,
+          tags: ["failed"],
+          createdAt: r.created_at,
+        });
+      }
+
+      // 3) Failed workflow executions (excluding eval runs & already-seen)
+      const failedExecs = db
+        .query(
+          `SELECT execution_id, workflow_id, input, exit, created_at
+           FROM workflow_execution
+           WHERE status = 'failure' AND created_at >= ?
+             AND execution_id NOT IN (SELECT workflow_execution_id FROM eval_case_result WHERE workflow_execution_id IS NOT NULL)
+           ORDER BY created_at DESC LIMIT ?`,
+        )
+        .all(sinceMs, limit) as Array<{
+        execution_id: string;
+        workflow_id: string;
+        input: string | null;
+        exit: string | null;
+        created_at: number;
+      }>;
+      for (const ex of failedExecs) {
+        if (promotedExecs.has(ex.execution_id) || seenExecs.has(ex.execution_id)) continue;
+        seenExecs.add(ex.execution_id);
+        items.push({
+          id: `wf:${ex.execution_id}`,
+          kind: "workflow_failed",
+          targetKind: "workflow",
+          targetRef: ex.workflow_id,
+          runId: null,
+          workflowExecutionId: ex.execution_id,
+          inputPreview: (ex.input ?? "{}").trim().slice(0, 220),
+          errorPreview: ex.exit ? ex.exit.slice(0, 220) : null,
+          note: null,
+          tags: ["failed"],
+          createdAt: ex.created_at,
+        });
+      }
+
+      items.sort((a, b) => b.createdAt - a.createdAt);
+      return { items: items.slice(0, limit), windowDays };
     },
   };
 }

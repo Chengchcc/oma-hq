@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractText, type Message } from "@chengchenccc/message";
 import { parseWorkflow } from "@chengchenccc/workflow";
@@ -28,6 +28,8 @@ import type { ProposalService } from "../features/proposal/index.js";
 import type { RequirementService } from "../features/requirement/index.js";
 import { createEraSpanStore } from "../features/runtime-ops/index.js";
 import { extractSkillsFromMessages } from "../features/runtime-ops/telemetry-helpers.js";
+import { materializeBuiltinRoleViews } from "../features/skill-pack/builtin-roles.js";
+import { evaluateSkillAutoEvolve, parseAutoEvolveFlag } from "../features/skill-pack/creator.js";
 import type { SkillPackPort } from "../features/skill-pack/ports.js";
 import type { WorkflowExecutionService } from "../features/workflow/service.js";
 import type { AiJsonAdvisor } from "../infra/ai-advisor.js";
@@ -132,6 +134,85 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
     const packs = await skillPackPort.list();
     return resolveSkillSource(config.dataDir, packs, skillName);
   };
+  const evolvedRunSkills = new Set<string>();
+  async function maybeEvolveSkillsForRun(
+    runId: string,
+    opts: { feedbackNote?: string | null; errorSummary?: string | null; toolErrors?: string[] },
+  ) {
+    if (!proposalSvc || !aiAdvisor) return;
+    try {
+      const spans = db
+        .query(
+          "SELECT DISTINCT json_extract(data, '$.name') AS name FROM agent_run_event WHERE run_id = ? AND type = 'skill_span' AND json_extract(data, '$.name') IS NOT NULL",
+        )
+        .all(runId) as Array<{ name: string }>;
+      for (const row of spans) {
+        const key = `${runId}:${row.name}`;
+        if (evolvedRunSkills.has(key)) continue;
+        const src = await getSkillSource(row.name);
+        if (!src || !parseAutoEvolveFlag(src.content)) continue;
+        evolvedRunSkills.add(key);
+        const judgment = await evaluateSkillAutoEvolve(
+          {
+            skillName: src.skillName,
+            skillContent: src.content,
+            runId,
+            feedbackNote: opts.feedbackNote ?? null,
+            errorSummary: opts.errorSummary ?? null,
+            toolErrors: opts.toolErrors ?? [],
+          },
+          aiAdvisor,
+        );
+        if (judgment.shouldEvolve && judgment.proposedContent) {
+          proposalSvc.propose(
+            "skill_evolve",
+            src.skillName,
+            {
+              skillName: src.skillName,
+              packId: src.packId,
+              reason: judgment.reason,
+              proposedContent: judgment.proposedContent,
+              runId,
+            },
+            { conversationId: null },
+          );
+        }
+      }
+    } catch (err) {
+      console.warn("[skill-evolve] background check failed:", err);
+    }
+  }
+
+  // Idle sweep every 15m: check recent finished runs with tool errors/failures that invoked auto_evolve skills.
+  if (proposalSvc && aiAdvisor) {
+    const timer = setInterval(() => {
+      const sinceMs = Date.now() - 2 * 3_600_000;
+      try {
+        const candidates = db
+          .query(
+            `SELECT DISTINCT e.run_id AS runId
+             FROM agent_run_event e
+             JOIN agent_run r ON r.run_id = e.run_id
+             WHERE e.type = 'skill_span' AND r.created_at >= ?
+               AND (r.status = 'failed' OR EXISTS (
+                 SELECT 1 FROM agent_run_event te
+                 WHERE te.run_id = e.run_id AND te.type = 'native_tool_completed'
+                   AND json_extract(te.data, '$.result.isError') = 1
+               ))
+             LIMIT 10`,
+          )
+          .all(sinceMs) as Array<{ runId: string }>;
+        for (const c of candidates) {
+          void maybeEvolveSkillsForRun(c.runId, {
+            errorSummary: "Detected tool error or run failure during idle skill-evolve sweep",
+          });
+        }
+      } catch {
+        /* ignore idle sweep errors */
+      }
+    }, 15 * 60_000);
+    timer.unref();
+  }
 
   const evalSvc = createEvalService({
     db,
@@ -149,6 +230,14 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
     },
     skillSourceHooks: {
       getSkillSource,
+      onSkillAdopted: (resolved, content) => {
+        if (resolved.packId !== "builtin" || !config.builtinSkillsDir) return;
+        const canonicalPath = join(config.builtinSkillsDir, resolved.relPath);
+        if (existsSync(canonicalPath)) {
+          writeFileSync(canonicalPath, content, "utf8");
+          materializeBuiltinRoleViews(config.builtinSkillsDir, config.dataDir);
+        }
+      },
     },
     autoTuneHooks: proposalSvc
       ? {
@@ -184,12 +273,18 @@ export function wireEvals(deps: EvalsWiringDeps): { evalSvc: EvalService } {
           },
         }
       : undefined,
-    feedbackHooks: requirementSvc
-      ? {
-          onFeedbackSaved: (input) =>
-            assessRequirementClosure({ db, requirementSvc, aiAdvisor: aiAdvisor ?? null }, input),
+    feedbackHooks: {
+      onFeedbackSaved: async (input) => {
+        if (input.rating === "down") {
+          void maybeEvolveSkillsForRun(input.runId, { feedbackNote: input.note });
         }
-      : undefined,
+        if (!requirementSvc) return { action: "none" as const };
+        return assessRequirementClosure(
+          { db, requirementSvc, aiAdvisor: aiAdvisor ?? null },
+          input,
+        );
+      },
+    },
     execution: {
       runAgentCase: async ({
         evalRunId,

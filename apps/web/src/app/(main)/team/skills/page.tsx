@@ -1,7 +1,7 @@
 "use client";
 
-import { useQueries } from "@tanstack/react-query";
-import { FlaskConical, Package } from "lucide-react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { FlaskConical, Package, Sparkles, Upload } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -13,6 +13,7 @@ import { TargetEvalStrip } from "@/components/ops/TargetEvalStrip";
 import { PackFileSearch } from "@/components/PackFileSearch";
 import { PackFileViewer } from "@/components/PackFileViewer";
 import { Page, PageBody, PageHeader } from "@/components/page";
+import { SkillCreatorSheet } from "@/components/SkillCreatorSheet";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -48,8 +49,12 @@ import {
   packRevision,
   upstreamChanged,
 } from "@/features/skill-packs/pack-model";
-import { agentSkillPacksQuery, skillPackFilesQuery } from "@/features/skill-packs/queries";
-import type { ApiReturn, api } from "@/lib/api";
+import {
+  agentSkillPacksQuery,
+  skillPackFilesQuery,
+  skillPackKeys,
+} from "@/features/skill-packs/queries";
+import { type ApiReturn, api } from "@/lib/api";
 import { t } from "@/lib/i18n";
 
 /** Skill packages. Registration, being on disk and the check are three recorded facts and
@@ -126,6 +131,7 @@ function PackCard({
   onCheck,
   onAssign,
   onSync,
+  onPush,
   onUninstall,
 }: {
   pack: PackEntry;
@@ -135,6 +141,7 @@ function PackCard({
   onCheck: () => void;
   onAssign: () => void;
   onSync: () => void;
+  onPush: () => void;
   onUninstall: () => void;
 }) {
   const facts = derivePackFacts(pack, check);
@@ -184,9 +191,15 @@ function PackCard({
           {t("Assign members")}
         </Button>
         {pack.sourceKind === "git" && (
-          <Button size="sm" variant="outline" onClick={onSync}>
-            {t("Sync from Git")}
-          </Button>
+          <>
+            <Button size="sm" variant="outline" onClick={onSync}>
+              {t("Sync from Git")}
+            </Button>
+            <Button size="sm" variant="outline" onClick={onPush}>
+              <Upload className="size-3.5" />
+              {t("Push to Git")}
+            </Button>
+          </>
         )}
         {pack.sourceKind !== "builtin" && (
           <Button size="sm" variant="destructive" onClick={onUninstall}>
@@ -344,7 +357,39 @@ function PackSheet({
                     className="h-auto w-full flex-col items-start py-1.5"
                     onClick={() => open(skill.dir)}
                   >
-                    <span className="font-mono text-xs text-(--ink)">{skill.name}</span>
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-(--ink)">{skill.name}</span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void api
+                            .toggleSkillAutoEvolve(pack.id, skill.name, !skill.autoEvolve)
+                            .then(() => {
+                              toast.success(
+                                skill.autoEvolve
+                                  ? t("Auto-Evolve disabled for {name}", { name: skill.name })
+                                  : t("Auto-Evolve enabled for {name}", { name: skill.name }),
+                              );
+                              void skills.refetch();
+                            })
+                            .catch((err) =>
+                              toast.error(err instanceof Error ? err.message : String(err)),
+                            );
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") e.currentTarget.click();
+                        }}
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                          skill.autoEvolve
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : "bg-white/[0.06] text-(--faint) hover:text-(--ink)"
+                        }`}
+                      >
+                        {skill.autoEvolve ? t("Auto-Evolve ON") : t("Auto-Evolve")}
+                      </span>
+                    </div>
                     {skill.description !== "" && (
                       <span className="text-[11px] font-normal text-(--mute)">
                         {skill.description}
@@ -641,6 +686,7 @@ function LockfileDialog({ onClose }: { onClose: () => void }) {
 // ── Page ───────────────────────────────────────────────────────────────────────
 
 export default function SkillPacksPage() {
+  const qc = useQueryClient();
   const packs = useSkillPackList();
   const agents = useAgentList();
   const validate = useSkillPackValidate();
@@ -652,6 +698,7 @@ export default function SkillPacksPage() {
   const [assignId, setAssignId] = useState<string | null>(null);
   const [lockfile, setLockfile] = useState<"closed" | "open">("closed");
   const [register, setRegister] = useState<"closed" | "open">("closed");
+  const [creatorOpen, setCreatorOpen] = useState(false);
   const [ask, setAsk] = useState<AskPaRequest | null>(null);
 
   const memberList = agents.data ?? [];
@@ -719,6 +766,25 @@ export default function SkillPacksPage() {
     }
   }
 
+  async function pushPack(pack: PackEntry): Promise<void> {
+    const go = await confirm({
+      title: t("Push {name} to Git?", { name: pack.name }),
+      description: t(
+        "Commits local skill changes in this pack and pushes them to the remote repository.",
+      ),
+      confirmText: t("Push to Git"),
+    });
+    if (!go) return;
+    try {
+      const res = await api.pushSkillPack(pack.id);
+      if ("error" in res) throw new Error(res.error);
+      toast.success(t("Pushed to Git ({sha})", { sha: res.commitSha ?? "HEAD" }));
+      void qc.invalidateQueries({ queryKey: skillPackKeys.all });
+    } catch (err) {
+      toast.error(t("Push failed"), { description: errorText(err) });
+    }
+  }
+
   async function uninstall(pack: PackEntry): Promise<void> {
     const go = await confirm({
       title: t("Uninstall {name}?", { name: pack.name }),
@@ -760,6 +826,9 @@ export default function SkillPacksPage() {
             <Button variant="outline" onClick={() => setLockfile("open")}>
               {t("Lockfile")}
             </Button>
+            <Button variant="outline" onClick={() => setCreatorOpen(true)}>
+              <Sparkles className="size-4" /> {t("Create Skill")}
+            </Button>
             <Button onClick={() => setRegister("open")}>
               <Package className="size-4" /> {t("Register skill pack")}
             </Button>
@@ -799,6 +868,7 @@ export default function SkillPacksPage() {
                     onCheck={() => setCheckId(pack.id)}
                     onAssign={() => setAssignId(pack.id)}
                     onSync={() => void syncPack(pack)}
+                    onPush={() => void pushPack(pack)}
                     onUninstall={() => void uninstall(pack)}
                   />
                 );
@@ -841,6 +911,15 @@ export default function SkillPacksPage() {
       {lockfile === "open" && <LockfileDialog onClose={() => setLockfile("closed")} />}
       {register === "open" && <InstallPackForm onClose={() => setRegister("closed")} />}
       <AskPaSheet request={ask} onClose={() => setAsk(null)} />
+      <SkillCreatorSheet
+        open={creatorOpen}
+        onOpenChange={setCreatorOpen}
+        packs={(packs.data ?? []).map((p) => ({
+          id: p.id,
+          name: p.name,
+          sourceKind: p.sourceKind,
+        }))}
+      />
       {dialog}
     </Page>
   );

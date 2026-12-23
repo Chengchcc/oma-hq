@@ -60,14 +60,15 @@ import {
   skillPackRoutes,
 } from "../features/skill-pack/index.js";
 import { type WikiService, wikiRoutes } from "../features/wiki/index.js";
+import type { AiJsonAdvisor } from "../infra/ai-advisor.js";
 import { ConflictError, NotFoundError } from "../infra/domain-errors.js";
 import type { EntityLabelResolver } from "../infra/entity-labels.js";
 import type { wireOpsAndMcp } from "./wiring-ops-mcp.js";
 import type { wireWorkspaceAndRecall } from "./wiring-workspace.js";
-
 export interface FeatureRoutesWiringDeps {
   config: BackendConfig;
   db: Database;
+  aiAdvisor?: AiJsonAdvisor | null;
   ulid: () => string;
   agentSvc: AgentService;
   skillPackSvc: SkillPackService;
@@ -353,7 +354,10 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
     }),
     wiki: wikiRoutes(wikiSvc),
     projects: projectRoutes(projectSvc, worktreeOps),
-    skillPacks: skillPackRoutes(skillPackSvc, config.dataDir),
+    skillPacks: skillPackRoutes(skillPackSvc, config.dataDir, {
+      advisor: deps.aiAdvisor ?? null,
+      builtinSkillsDir: config.builtinSkillsDir,
+    }),
     mcp: mcpRoutes(mcpSvc),
     workflowExecutions: workflowApp,
     artifacts: artifactRoutes(artifactService),
@@ -410,6 +414,9 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
           return JSON.parse(await Bun.file(file).text());
         },
         saveWorkflowDefinition,
+        adoptSkill: async (skillName, content) => {
+          await evalSvc.adoptSkillSource({ skillName, content });
+        },
         updateProject: async (projectId, patch) => {
           try {
             await projectSvc.update(projectId, patch);

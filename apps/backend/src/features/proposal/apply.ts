@@ -38,6 +38,8 @@ export interface ApplyDeps {
   /** ADR 0084 D2: adopt a workflow_definition proposal by writing, git-committing,
    *  and resyncing triggers on the backend. */
   saveWorkflowDefinition?: (workflowId: string, definition: unknown) => Promise<void>;
+  /** Adopt a `skill_evolve` proposal by writing the improved SKILL.md. */
+  adoptSkill?: (skillName: string, content: string) => Promise<void>;
 }
 
 export class ProposalNotApplicable extends Error {}
@@ -178,6 +180,32 @@ export async function applyProposal(input: {
       label: patch.name ?? input.targetId,
     };
   }
+  if (input.kind === "skill_evolve") {
+    const skillName =
+      typeof payload.skillName === "string" && payload.skillName.trim()
+        ? payload.skillName.trim()
+        : input.targetId;
+    const content =
+      typeof payload.proposedContent === "string" ? payload.proposedContent.trim() : "";
+    if (!content) {
+      throw new ProposalNotApplicable("skill_evolve proposal has no proposedContent");
+    }
+    if (!input.deps.adoptSkill) {
+      throw new ProposalNotApplicable("skill adoption is not wired");
+    }
+    try {
+      await input.deps.adoptSkill(skillName, content);
+      return {
+        action: "updated",
+        resourceKind: "skill",
+        resourceId: skillName,
+        label: skillName,
+      };
+    } catch (err) {
+      throw new ProposalNotApplicable(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   // workflow_definition (ADR 0084 D2): unwrap envelope `{ definition, ... }` or
   // accept bare WorkflowDefinition. When saveWorkflowDefinition is wired, adopting
   // persists + git-commits + resyncs triggers directly; otherwise fall back to
