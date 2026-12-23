@@ -402,11 +402,14 @@ export default function TodayPage() {
   const failureInboxQuery = useQuery(evalFailureInboxQuery({ days: 1, limit: 20 }));
   const telemetry24h = telemetryQuery.data;
   const totalRuns24h = telemetry24h?.runs ?? 0;
-  const failedRuns24h = telemetry24h?.failures?.length ?? 0;
+  const completedRuns24h = (telemetry24h?.byAgent ?? []).reduce((acc, a) => acc + a.completed, 0);
+  const failedRuns24h = (telemetry24h?.byAgent ?? []).reduce((acc, a) => acc + a.failed, 0);
+  const terminalRuns24h = completedRuns24h + failedRuns24h;
   const successRate24h =
-    totalRuns24h > 0 ? Math.round(((totalRuns24h - failedRuns24h) / totalRuns24h) * 100) : null;
+    terminalRuns24h > 0 ? Math.round((completedRuns24h / terminalRuns24h) * 100) : null;
   const costUsd24h = telemetry24h?.costUsd ?? 0;
   const newInboxCount = failureInboxQuery.data?.items.length ?? 0;
+  const newInboxLabel = newInboxCount >= 20 ? "20+" : String(newInboxCount);
   const dayIndex = useDayIndex();
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
@@ -552,7 +555,7 @@ export default function TodayPage() {
             >
               {t("Failure inbox (24h)")}:{" "}
               <strong className="font-mono tabular-nums">
-                {failureInboxQuery.isSuccess ? newInboxCount : dash}
+                {failureInboxQuery.isSuccess ? newInboxLabel : dash}
               </strong>
             </Link>
           </div>
