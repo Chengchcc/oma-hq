@@ -129,7 +129,6 @@ export function WorkflowOverview({ workflowId, raw, row, initialTab }: WorkflowO
   const block = runBlockReason(card);
   const state = triggerState(facts);
   const next = facts.trigger.cron === null ? null : nextCronRun(facts.trigger.cron);
-  const schedules = definition?.triggers ?? [];
   const editHref = `/workflows/${workflowId}?edit=1`;
 
   const graph = useMemo<EditorGraph | null>(() => {

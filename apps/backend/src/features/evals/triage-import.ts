@@ -159,7 +159,7 @@ function extractToolPayloads(terminalResultJson: string | null): ParsedToolPaylo
   for (const m of messages) {
     for (const b of m.blocks ?? []) {
       if (b.type !== "tool_use") continue;
-      let argsRaw = "";
+      let argsRaw: string;
       try {
         argsRaw = JSON.stringify(b.input ?? {});
       } catch {
