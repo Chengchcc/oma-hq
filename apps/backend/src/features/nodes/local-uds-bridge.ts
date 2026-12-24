@@ -19,9 +19,7 @@ export function startLocalNodeUdsBridge(
   gateway: NodeGateway,
   opts?: { socketPath?: string; reconnectMs?: number },
 ): LocalNodeUdsBridge {
-  const nodeHome = process.env.OMA_NODE_HOME?.trim() || join(homedir(), ".oma", "node");
-  const socketPath =
-    opts?.socketPath ?? process.env.OMA_NODE_SOCKET?.trim() ?? join(nodeHome, "node.sock");
+  const socketPath = opts?.socketPath ?? join(homedir(), ".oma", "node", "node.sock");
   const reconnectMs = opts?.reconnectMs ?? 3_000;
 
   let stopped = false;

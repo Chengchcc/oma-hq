@@ -119,8 +119,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
   const nodeGateway = createNodeGateway(nodeSvc, {
     mcpUpstreamUrl: config.productToolsMcpUrl,
   });
-  const localNodeBridge =
-    process.env.OMA_DISABLE_LOCAL_NODE_UDS === "1" ? null : startLocalNodeUdsBridge(nodeGateway);
+  const localNodeBridge = startLocalNodeUdsBridge(nodeGateway);
 
   const busyGuard: { check: ((agentId: string) => void) | undefined } = { check: undefined };
   const workspaceLocks = createWorkspaceLockRegistry();
