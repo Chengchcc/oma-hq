@@ -378,5 +378,126 @@ describe("nodeRoutes HTTP surface", () => {
   });
 });
 
+describe("NodeGateway MCP reverse tunnel", () => {
+  test("forwards mcp.http_req to Hub loopback upstream and replies with mcp.http_res", async () => {
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => {
+        const url = new URL(req.url);
+        const body = await req.text();
+        return new Response(JSON.stringify({ ok: true, path: url.pathname, body }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    const db = openDb(":memory:");
+    const svc = createNodeService(db);
+    const gw = createNodeGateway(svc, { mcpUpstreamUrl: `http://127.0.0.1:${upstream.port}` });
+    const { token } = svc.createPairingToken({
+      label: "mcp-test",
+      hubPublicUrl: "http://127.0.0.1:3000",
+    });
+    const paired = svc.pairNode({
+      token,
+      name: "MCP Node",
+      hostname: "mac",
+      os: "darwin",
+      arch: "arm64",
+    });
+    const sent: string[] = [];
+    const sock = {
+      send(data: string) {
+        sent.push(data);
+      },
+      close() {},
+    };
+    try {
+      gw.handleSocketOpen(paired.nodeId, sock);
+      gw.handleSocketMessage(
+        paired.nodeId,
+        JSON.stringify({
+          type: "mcp.http_req",
+          reqId: "req-1",
+          method: "POST",
+          path: "/mcp",
+          headers: { "content-type": "application/json" },
+          body: '{"ping":1}',
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      const parsed = sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+      const res = parsed.find((f) => f.type === "mcp.http_res" && f.reqId === "req-1");
+      expect(res).toBeDefined();
+      expect(res?.status).toBe(200);
+      expect(String(res?.body)).toContain('"ok":true');
+      expect(String(res?.body)).toContain('"/mcp"');
+    } finally {
+      gw.dispose();
+      upstream.stop(true);
+    }
+  });
+
+  test("streams text/event-stream responses via mcp.http_chunk frames", async () => {
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response("event: endpoint\ndata: /messages?sessionId=abc\n\n", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    });
+    const db = openDb(":memory:");
+    const svc = createNodeService(db);
+    const gw = createNodeGateway(svc, { mcpUpstreamUrl: `http://127.0.0.1:${upstream.port}` });
+    const { token } = svc.createPairingToken({
+      label: "sse-test",
+      hubPublicUrl: "http://127.0.0.1:3000",
+    });
+    const paired = svc.pairNode({
+      token,
+      name: "SSE Node",
+      hostname: "mac",
+      os: "darwin",
+      arch: "arm64",
+    });
+    const sent: string[] = [];
+    const sock = {
+      send(data: string) {
+        sent.push(data);
+      },
+      close() {},
+    };
+    try {
+      gw.handleSocketOpen(paired.nodeId, sock);
+      gw.handleSocketMessage(
+        paired.nodeId,
+        JSON.stringify({
+          type: "mcp.http_req",
+          reqId: "sse-1",
+          method: "GET",
+          path: "/sse",
+          headers: { accept: "text/event-stream" },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      const chunks = sent
+        .map((s) => JSON.parse(s) as Record<string, unknown>)
+        .filter((f) => f.type === "mcp.http_chunk" && f.reqId === "sse-1");
+      expect(chunks.length).toBeGreaterThanOrEqual(2);
+      expect(chunks[0]?.status).toBe(200);
+      expect(chunks.some((c) => String(c.chunk ?? "").includes("/messages?sessionId=abc"))).toBe(
+        true,
+      );
+      expect(chunks.some((c) => c.done === true)).toBe(true);
+    } finally {
+      gw.dispose();
+      upstream.stop(true);
+    }
+  });
+});
+
 // Keep createApp import referenced for type parity
 void createApp;

@@ -1,5 +1,6 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { arch, hostname } from "node:os";
+import { join } from "node:path";
 import {
   NODE_CAPABILITIES,
   NODE_PROTOCOL_VERSION,
@@ -51,6 +52,25 @@ export class NodeDaemon {
   private metricsTimer: ReturnType<typeof setInterval> | null = null;
   private readonly metricsIntervalMs: number;
   private stopped = false;
+  private mcpServer: ReturnType<typeof Bun.serve> | null = null;
+  private mcpReqSeq = 0;
+  private readonly pendingMcp = new Map<
+    string,
+    {
+      resolve: (res: Response) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private readonly activeMcpStreams = new Map<
+    string,
+    {
+      enqueue: (chunk: Uint8Array) => void;
+      close: () => void;
+      error: (err: Error) => void;
+    }
+  >();
+  private readonly mcpTextEncoder = new TextEncoder();
 
   constructor(opts: NodeDaemonOptions) {
     this.nodeId = opts.nodeId;
@@ -148,16 +168,100 @@ export class NodeDaemon {
         case "node.ping":
           reply({ type: "node.pong", seq: frame.seq, ts: Date.now() });
           return;
-        case "acp.spawn":
+        case "mcp.http_res": {
+          const p = this.pendingMcp.get(frame.reqId);
+          if (p) {
+            clearTimeout(p.timer);
+            this.pendingMcp.delete(frame.reqId);
+            p.resolve(
+              new Response(frame.body, {
+                status: frame.status,
+                headers: frame.headers,
+              }),
+            );
+          }
+          return;
+        }
+        case "mcp.http_chunk": {
+          const pending = this.pendingMcp.get(frame.reqId);
+          if (pending && frame.status !== undefined) {
+            clearTimeout(pending.timer);
+            this.pendingMcp.delete(frame.reqId);
+            const reqId = frame.reqId;
+            const stream = new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                this.activeMcpStreams.set(reqId, {
+                  enqueue: (bytes) => {
+                    try {
+                      controller.enqueue(bytes);
+                    } catch {
+                      // consumer already closed
+                    }
+                  },
+                  close: () => {
+                    try {
+                      controller.close();
+                    } catch {
+                      // already closed
+                    }
+                  },
+                  error: (err) => {
+                    try {
+                      controller.error(err);
+                    } catch {
+                      // already closed
+                    }
+                  },
+                });
+              },
+              cancel: () => {
+                this.activeMcpStreams.delete(reqId);
+                this.broadcast({ type: "mcp.http_cancel", reqId });
+              },
+            });
+            pending.resolve(
+              new Response(stream, {
+                status: frame.status,
+                headers: frame.headers,
+              }),
+            );
+            return;
+          }
+          const active = this.activeMcpStreams.get(frame.reqId);
+          if (!active) return;
+          if (frame.chunk) {
+            active.enqueue(this.mcpTextEncoder.encode(frame.chunk));
+          }
+          if (frame.error) {
+            this.activeMcpStreams.delete(frame.reqId);
+            active.error(new Error(frame.error));
+          } else if (frame.done) {
+            this.activeMcpStreams.delete(frame.reqId);
+            active.close();
+          }
+          return;
+        }
+        case "acp.spawn": {
+          let spawnEnv = frame.env;
+          if (
+            spawnEnv &&
+            (spawnEnv.OMA_MCP_TUNNEL === "1" ||
+              spawnEnv.PRODUCT_TOOLS_MCP_URL === "__node_tunnel__")
+          ) {
+            const proxyUrl = this.ensureMcpProxy();
+            spawnEnv = { ...spawnEnv, PRODUCT_TOOLS_MCP_URL: `${proxyUrl}/sse` };
+            this.injectRemoteMcpConfig(frame.cwd, `${proxyUrl}/sse`);
+          }
           this.acpHost.spawn({
             streamId: frame.streamId,
             harnessKey: frame.harnessKey,
             argv: frame.argv,
             cwd: frame.cwd,
-            env: frame.env,
+            env: spawnEnv,
             label: frame.label,
           });
           return;
+        }
         case "acp.stdin":
           this.acpHost.sendStdin(frame.streamId, frame.line);
           return;
@@ -352,6 +456,78 @@ export class NodeDaemon {
 
     writeFileSync(this.paths.pidPath, `${process.pid}\n`, { mode: 0o600 });
     this.startMetricsLoop();
+    this.ensureMcpProxy();
+  }
+
+  /** Start a loopback-only HTTP proxy that tunnels remote Agent MCP requests
+   *  over the existing /ws/node link (`mcp.http_req` / `mcp.http_res`). */
+  ensureMcpProxy(): string {
+    if (this.mcpServer) return `http://127.0.0.1:${this.mcpServer.port}`;
+    this.mcpServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => {
+        if (this.sinks.size === 0) {
+          return new Response("Node is not connected to Hub", { status: 503 });
+        }
+        const url = new URL(req.url);
+        const reqId = `mcp_${++this.mcpReqSeq}_${Date.now().toString(36)}`;
+        const headers: Record<string, string> = {};
+        req.headers.forEach((v, k) => {
+          if (k.toLowerCase() !== "host") headers[k] = v;
+        });
+        const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.text();
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingMcp.delete(reqId);
+            reject(new Error("MCP tunnel request timed out"));
+          }, 30_000);
+          timer.unref?.();
+          this.pendingMcp.set(reqId, { resolve, reject, timer });
+          this.broadcast({
+            type: "mcp.http_req",
+            reqId,
+            method: req.method,
+            path: `${url.pathname}${url.search}`,
+            headers,
+            ...(body !== undefined ? { body } : {}),
+          });
+        }).catch(
+          (err) =>
+            new Response(err instanceof Error ? err.message : String(err), {
+              status: 502,
+              headers: { "content-type": "text/plain" },
+            }),
+        );
+      },
+    });
+    return `http://127.0.0.1:${this.mcpServer.port}`;
+  }
+
+  /** Merge the local loopback SSE proxy into `<cwd>/.mcp.json` so any ACP harness
+   *  running on this Node can reach Hub `product-tools` over the existing WS link. */
+  injectRemoteMcpConfig(cwd: string, sseUrl: string): void {
+    if (!isPathAllowed(cwd, this.roots) || !existsSync(cwd)) return;
+    const mcpPath = join(cwd, ".mcp.json");
+    let existing: { mcpServers?: Record<string, unknown>; [k: string]: unknown } = {};
+    if (existsSync(mcpPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(mcpPath, "utf8")) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          existing = parsed as { mcpServers?: Record<string, unknown>; [k: string]: unknown };
+        }
+      } catch {
+        existing = {};
+      }
+    }
+    const next = {
+      ...existing,
+      mcpServers: {
+        ...(existing.mcpServers ?? {}),
+        "product-tools": { type: "sse", url: sseUrl },
+      },
+    };
+    writeFileSync(mcpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
   }
 
   startMetricsLoop(): void {
@@ -372,6 +548,15 @@ export class NodeDaemon {
     }
     this.acpHost.disposeAll();
     this.ptyHost.disposeAll();
+    for (const [id, p] of this.pendingMcp) {
+      clearTimeout(p.timer);
+      p.reject(new Error("Node daemon stopped"));
+      this.pendingMcp.delete(id);
+    }
+    if (this.mcpServer) {
+      this.mcpServer.stop(true);
+      this.mcpServer = null;
+    }
     if (this.udsServer) {
       this.udsServer.stop(true);
       this.udsServer = null;

@@ -38,6 +38,8 @@ export interface CliArgs {
   nodeArgv?: string[];
   /** `oma link <verb>`: connect this machine's node to an OmaHQ Hub. */
   linkArgv?: string[];
+  /** `oma attach [terminalId]`: attach local terminal to a PTY hosted by `oma node`. */
+  attachArgv?: string[];
   /** `oma update [--check] [--version <v>]`: the release updater. */
   update?: boolean;
   /** `oma update --check`: report only. */
@@ -139,6 +141,10 @@ export function parseArgs(argv: readonly string[]): CliArgs {
   if (argv[0] === "update") return parseUpdateArgs(argv.slice(1), args);
   if (argv[0] === "doctor") return parseDoctorArgs(argv.slice(1), args);
   if (argv[0] === "setup") return parseSetupArgs(argv.slice(1), args);
+  if (argv[0] === "attach") {
+    args.attachArgv = argv.slice(1);
+    return args;
+  }
   if (argv[0] === "node") return { ...args, nodeArgv: argv.slice(1) };
   if (argv[0] === "link") return { ...args, linkArgv: argv.slice(1) };
 

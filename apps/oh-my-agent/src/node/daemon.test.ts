@@ -184,4 +184,99 @@ describe("NodeDaemon", () => {
     client.end();
     daemon.stop();
   });
+
+  test("loopback MCP HTTP proxy tunnels requests over mcp.http_req/mcp.http_res frames", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "oma-node-mcp-"));
+    const paths = resolveNodePaths({ OMA_NODE_HOME: join(tmpDir, ".node") });
+    const daemon = new NodeDaemon({
+      nodeId: "node_mcp_test",
+      name: "MCP Test",
+      roots: [tmpDir],
+      paths,
+    });
+    const unsubscribe = daemon.addSink((frame) => {
+      if (frame.type === "mcp.http_req") {
+        daemon.handleFrame(
+          {
+            type: "mcp.http_res",
+            reqId: frame.reqId,
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ echoedPath: frame.path, echoedBody: frame.body }),
+          },
+          () => {},
+        );
+      }
+    });
+    try {
+      const proxyBase = daemon.ensureMcpProxy();
+      const res = await fetch(`${proxyBase}/mcp?tool=ping`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 1 }),
+      });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { echoedPath: string; echoedBody: string };
+      expect(json.echoedPath).toBe("/mcp?tool=ping");
+      expect(json.echoedBody).toContain("tools/list");
+    } finally {
+      unsubscribe();
+      daemon.stop();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("loopback MCP proxy streams SSE chunks via mcp.http_chunk and injects .mcp.json", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "oma-node-sse-"));
+    const paths = resolveNodePaths({ OMA_NODE_HOME: join(tmpDir, ".node") });
+    const daemon = new NodeDaemon({
+      nodeId: "node_sse_test",
+      name: "SSE Test",
+      roots: [tmpDir],
+      paths,
+    });
+    const unsubscribe = daemon.addSink((frame) => {
+      if (frame.type === "mcp.http_req" && frame.path === "/sse") {
+        daemon.handleFrame(
+          {
+            type: "mcp.http_chunk",
+            reqId: frame.reqId,
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+          () => {},
+        );
+        daemon.handleFrame(
+          {
+            type: "mcp.http_chunk",
+            reqId: frame.reqId,
+            chunk: "event: endpoint\ndata: /messages\n\n",
+          },
+          () => {},
+        );
+        daemon.handleFrame({ type: "mcp.http_chunk", reqId: frame.reqId, done: true }, () => {});
+      }
+    });
+    try {
+      const proxyBase = daemon.ensureMcpProxy();
+      daemon.injectRemoteMcpConfig(tmpDir, `${proxyBase}/sse`);
+      const mcpJson = JSON.parse(await Bun.file(join(tmpDir, ".mcp.json")).text()) as {
+        mcpServers: { "product-tools": { type: string; url: string } };
+      };
+      expect(mcpJson.mcpServers["product-tools"]).toEqual({
+        type: "sse",
+        url: `${proxyBase}/sse`,
+      });
+      const res = await fetch(`${proxyBase}/sse`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/event-stream");
+      const body = await res.text();
+      expect(body).toContain("event: endpoint");
+      expect(body).toContain("data: /messages");
+    } finally {
+      unsubscribe();
+      daemon.stop();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

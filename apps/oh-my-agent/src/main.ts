@@ -45,6 +45,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const { runLinkCommand } = await import("./node/cli.js");
     return runLinkCommand(args.linkArgv);
   }
+  if (args.attachArgv) {
+    const { runAttachCommand } = await import("./node/cli.js");
+    return runAttachCommand(args.attachArgv);
+  }
 
   // Same for `oma update`: no prompt, no session, and it must work over a pipe.
   if (args.update) {

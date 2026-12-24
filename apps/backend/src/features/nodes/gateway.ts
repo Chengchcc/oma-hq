@@ -127,11 +127,17 @@ export interface NodeGateway {
   dispose(): void;
 }
 
-export function createNodeGateway(service: NodeService): NodeGateway {
+export interface NodeGatewayOptions {
+  /** Local Hub product-tools MCP base URL (e.g. http://127.0.0.1:3005) tunneled to remote Nodes. */
+  mcpUpstreamUrl?: string;
+}
+
+export function createNodeGateway(service: NodeService, opts?: NodeGatewayOptions): NodeGateway {
   const connections = new Map<string, LiveNodeConnection>();
   const latestMetrics = new Map<string, NodeSysMetrics>();
   const metricsHistory = new Map<string, NodeMetricsPoint[]>();
   const acpRelays = new Map<string, ActiveAcpRelay>();
+  const activeMcpStreams = new Map<string, AbortController>();
   const ptyCallbacks = new Map<string, RemotePtyCallbacks>();
   const linkListeners = new Set<(ev: NodeLinkEvent) => void>();
   const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -276,6 +282,106 @@ export function createNodeGateway(service: NodeService): NodeGateway {
       case "node.metrics": {
         recordMetrics(nodeId, frame.metrics);
         service.touchLastSeen(nodeId);
+        return;
+      }
+      case "mcp.http_cancel": {
+        const ctrl = activeMcpStreams.get(frame.reqId);
+        if (ctrl) {
+          activeMcpStreams.delete(frame.reqId);
+          ctrl.abort();
+        }
+        return;
+      }
+      case "mcp.http_req": {
+        const upstreamBase = opts?.mcpUpstreamUrl?.trim();
+        if (!upstreamBase) {
+          sendFrame(nodeId, {
+            type: "mcp.http_res",
+            reqId: frame.reqId,
+            status: 503,
+            headers: { "content-type": "text/plain" },
+            body: "Hub MCP upstream is not configured",
+          });
+          return;
+        }
+        const ctrl = new AbortController();
+        activeMcpStreams.set(frame.reqId, ctrl);
+        void (async () => {
+          try {
+            const targetUrl = new URL(
+              frame.path.startsWith("/") ? frame.path : `/${frame.path}`,
+              upstreamBase,
+            );
+            const res = await fetch(targetUrl.toString(), {
+              method: frame.method,
+              headers: frame.headers,
+              signal: ctrl.signal,
+              ...(frame.body !== undefined && frame.method !== "GET" && frame.method !== "HEAD"
+                ? { body: frame.body }
+                : {}),
+            });
+            const resHeaders: Record<string, string> = {};
+            res.headers.forEach((v, k) => {
+              if (k.toLowerCase() !== "transfer-encoding") resHeaders[k] = v;
+            });
+            const isSse = (res.headers.get("content-type") ?? "")
+              .toLowerCase()
+              .includes("text/event-stream");
+            if (isSse && res.body) {
+              sendFrame(nodeId, {
+                type: "mcp.http_chunk",
+                reqId: frame.reqId,
+                status: res.status,
+                headers: resHeaders,
+              });
+              const reader = res.body.getReader();
+              const decoder = new TextDecoder();
+              try {
+                while (true) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  const text = decoder.decode(value, { stream: true });
+                  if (text) {
+                    sendFrame(nodeId, {
+                      type: "mcp.http_chunk",
+                      reqId: frame.reqId,
+                      chunk: text,
+                    });
+                  }
+                }
+                const tail = decoder.decode();
+                if (tail) {
+                  sendFrame(nodeId, { type: "mcp.http_chunk", reqId: frame.reqId, chunk: tail });
+                }
+                sendFrame(nodeId, { type: "mcp.http_chunk", reqId: frame.reqId, done: true });
+              } finally {
+                reader.releaseLock();
+              }
+            } else {
+              const resBody = await res.text();
+              sendFrame(nodeId, {
+                type: "mcp.http_res",
+                reqId: frame.reqId,
+                status: res.status,
+                headers: resHeaders,
+                body: resBody,
+              });
+            }
+          } catch (err) {
+            if (!ctrl.signal.aborted) {
+              sendFrame(nodeId, {
+                type: "mcp.http_res",
+                reqId: frame.reqId,
+                status: 502,
+                headers: { "content-type": "text/plain" },
+                body: err instanceof Error ? err.message : String(err),
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          } finally {
+            activeMcpStreams.delete(frame.reqId);
+          }
+        })();
         return;
       }
       case "acp.stdout": {

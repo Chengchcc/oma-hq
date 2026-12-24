@@ -226,6 +226,9 @@ export async function runNodeCommand(argv: readonly string[]): Promise<number> {
     process.stdout.write(`Stopped oma node (pid ${pid}).\n`);
     return 0;
   }
+  if (flags.subcommand === "ls") {
+    return runNodeListPty(paths.socketPath, flags.json);
+  }
 
   if (flags.subcommand === "up") {
     ensureNodeDir(paths);
@@ -389,4 +392,221 @@ export async function runLinkCommand(argv: readonly string[]): Promise<number> {
 
   process.stderr.write(`Unknown link subcommand: ${flags.subcommand}\n\n${LINK_USAGE}`);
   return 1;
+}
+
+async function queryNodePtyList(socketPath: string): Promise<
+  Array<{
+    sessionId: string;
+    pid: number;
+    cwd: string;
+    title?: string;
+    cols: number;
+    rows: number;
+    alive: boolean;
+  }>
+> {
+  const reqId = `ls_${Date.now().toString(36)}`;
+  return new Promise((resolve, reject) => {
+    let buf = "";
+    const decoder = new TextDecoder();
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for oma node")), 5_000);
+    timer.unref?.();
+    Bun.connect({
+      unix: socketPath,
+      socket: {
+        open(socket) {
+          socket.write(`${serializeNodeWireFrame({ type: "pty.list", reqId })}\n`);
+        },
+        data(socket, chunk) {
+          buf += decoder.decode(chunk, { stream: true });
+          let nl = buf.indexOf("\n");
+          while (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            const frame = line ? parseNodeWireFrame(line) : null;
+            if (frame?.type === "pty.list_res" && frame.reqId === reqId) {
+              clearTimeout(timer);
+              socket.end();
+              resolve(frame.sessions);
+              return;
+            }
+            nl = buf.indexOf("\n");
+          }
+        },
+        error(_s, err) {
+          clearTimeout(timer);
+          reject(err);
+        },
+      },
+    }).catch((err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+async function runNodeListPty(socketPath: string, asJson: boolean): Promise<number> {
+  try {
+    const sessions = await queryNodePtyList(socketPath);
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify({ sessions }, null, 2)}\n`);
+      return 0;
+    }
+    if (sessions.length === 0) {
+      process.stdout.write("No active PTY sessions on local oma node.\n");
+      return 0;
+    }
+    for (const s of sessions) {
+      const label = s.title ? `${s.title} (${s.cwd})` : s.cwd;
+      process.stdout.write(
+        `${s.sessionId}  pid=${s.pid}  ${s.cols}x${s.rows}  ${s.alive ? "running" : "exited"}  ${label}\n`,
+      );
+    }
+    return 0;
+  } catch (err) {
+    process.stderr.write(
+      `Failed to query local oma node (${socketPath}): ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    return 1;
+  }
+}
+
+/** Interactive local terminal attach (`oma attach [terminalId]`). Detach with Ctrl-]. */
+export async function runAttachCommand(argv: readonly string[]): Promise<number> {
+  const paths = resolveNodePaths();
+  const targetArg = argv.find((a) => !a.startsWith("-"));
+  let sessions: Awaited<ReturnType<typeof queryNodePtyList>>;
+  try {
+    sessions = await queryNodePtyList(paths.socketPath);
+  } catch (err) {
+    process.stderr.write(
+      `Local oma node is not reachable (${paths.socketPath}). Start it with \`oma node up -d\`.\n` +
+        `Detail: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    return 1;
+  }
+  const alive = sessions.filter((s) => s.alive);
+  if (alive.length === 0) {
+    process.stderr.write("No running PTY sessions to attach. Open one in /coding first.\n");
+    return 1;
+  }
+  const target = targetArg
+    ? alive.find((s) => s.sessionId === targetArg || s.sessionId.startsWith(targetArg))
+    : alive.length === 1
+      ? alive[0]
+      : undefined;
+  if (!target) {
+    process.stdout.write("Multiple PTY sessions running — specify one:\n");
+    for (const s of alive) {
+      process.stdout.write(`  oma attach ${s.sessionId}   # ${s.title || s.cwd}\n`);
+    }
+    return 1;
+  }
+
+  const sessionId = target.sessionId;
+  process.stderr.write(
+    `[oma attach] attached to ${sessionId} (${target.cwd}) — press Ctrl-] to detach\r\n`,
+  );
+
+  return new Promise<number>((resolve) => {
+    let buf = "";
+    const decoder = new TextDecoder();
+    let finished = false;
+    let sockRef: { write: (d: string) => void; end: () => void } | null = null;
+
+    const cleanup = (code: number, note?: string) => {
+      if (finished) return;
+      finished = true;
+      process.off("SIGWINCH", onResize);
+      process.stdin.off("data", onStdin);
+      if (process.stdin.isTTY) {
+        try {
+          process.stdin.setRawMode(false);
+        } catch {
+          // ignore
+        }
+        process.stdin.pause();
+      }
+      try {
+        sockRef?.end();
+      } catch {
+        // ignore
+      }
+      if (note) process.stderr.write(`\r\n[oma attach] ${note}\r\n`);
+      resolve(code);
+    };
+
+    const onResize = () => {
+      if (!sockRef) return;
+      sockRef.write(
+        `${serializeNodeWireFrame({
+          type: "pty.resize",
+          sessionId,
+          cols: process.stdout.columns || 120,
+          rows: process.stdout.rows || 36,
+        })}\n`,
+      );
+    };
+
+    const onStdin = (chunk: Buffer) => {
+      // Ctrl-] (0x1d) detaches cleanly without killing the remote/local PTY.
+      if (chunk.includes(0x1d)) {
+        cleanup(0, "detached (PTY still running)");
+        return;
+      }
+      sockRef?.write(
+        `${serializeNodeWireFrame({ type: "pty.data", sessionId, data: chunk.toString("utf8") })}\n`,
+      );
+    };
+
+    Bun.connect({
+      unix: paths.socketPath,
+      socket: {
+        open(socket) {
+          sockRef = socket;
+          if (process.stdin.isTTY) {
+            process.stdin.setRawMode(true);
+            process.stdin.resume();
+          }
+          process.stdin.on("data", onStdin);
+          process.on("SIGWINCH", onResize);
+          socket.write(
+            `${serializeNodeWireFrame({
+              type: "pty.open",
+              sessionId,
+              cwd: target.cwd,
+              cols: process.stdout.columns || 120,
+              rows: process.stdout.rows || 36,
+            })}\n`,
+          );
+        },
+        data(_socket, chunk) {
+          buf += decoder.decode(chunk, { stream: true });
+          let nl = buf.indexOf("\n");
+          while (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            const frame = line ? parseNodeWireFrame(line) : null;
+            if (frame?.type === "pty.opened" && frame.sessionId === sessionId && frame.snapshot) {
+              process.stdout.write(frame.snapshot);
+            } else if (frame?.type === "pty.data" && frame.sessionId === sessionId) {
+              process.stdout.write(frame.data);
+            } else if (frame?.type === "pty.exit" && frame.sessionId === sessionId) {
+              cleanup(0, `PTY exited (code ${frame.code ?? "null"})`);
+              return;
+            }
+            nl = buf.indexOf("\n");
+          }
+        },
+        close() {
+          cleanup(0, "disconnected");
+        },
+        error(_s, err) {
+          cleanup(1, `socket error: ${err.message}`);
+        },
+      },
+    }).catch((err) => {
+      cleanup(1, `connect failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  });
 }

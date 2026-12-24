@@ -153,6 +153,35 @@ export type NodeWireFrame =
       error?: string;
     }
   | {
+      type: "mcp.http_req";
+      reqId: string;
+      method: string;
+      path: string;
+      headers: Record<string, string>;
+      body?: string;
+    }
+  | {
+      type: "mcp.http_res";
+      reqId: string;
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+      error?: string;
+    }
+  | {
+      type: "mcp.http_chunk";
+      reqId: string;
+      status?: number;
+      headers?: Record<string, string>;
+      chunk?: string;
+      done?: boolean;
+      error?: string;
+    }
+  | {
+      type: "mcp.http_cancel";
+      reqId: string;
+    }
+  | {
       type: "node.error";
       streamId?: string;
       sessionId?: string;
@@ -184,6 +213,10 @@ const VALID_FRAME_TYPES = new Set<NodeWireFrame["type"]>([
   "pty.list_res",
   "git.inspect",
   "git.inspect_res",
+  "mcp.http_req",
+  "mcp.http_res",
+  "mcp.http_chunk",
+  "mcp.http_cancel",
   "node.error",
 ]);
 

@@ -920,7 +920,7 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
             harnessKey: cmd.argv[0] ?? "acp",
             argv: cmd.argv,
             cwd: remoteCwd,
-            env: cmd.env,
+            env: { ...cmd.env, OMA_MCP_TUNNEL: "1" },
           });
         }
         return localSpawn(cmd);

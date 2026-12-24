@@ -112,7 +112,9 @@ export async function installFeatures(services: BackendServices): Promise<Instal
   const proposalSvc = createProposalService({ port: sqliteProposalAdapter(db), idGen: ulid });
   const nodeSvc = createNodeService(services.db);
   nodeSvc.ensureLocalNode();
-  const nodeGateway = createNodeGateway(nodeSvc);
+  const nodeGateway = createNodeGateway(nodeSvc, {
+    mcpUpstreamUrl: config.productToolsMcpUrl,
+  });
 
   const busyGuard: { check: ((agentId: string) => void) | undefined } = { check: undefined };
   const workspaceLocks = createWorkspaceLockRegistry();
