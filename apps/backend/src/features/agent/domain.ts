@@ -47,6 +47,8 @@ export interface CreateAgentInput {
   denyCommands?: string[];
   allowWritePaths?: string[];
   mcpServers?: Array<{ serverId: string; enabled: boolean }>;
+  /** ADR 0088: default execution node id (null/omitted = "local"). */
+  defaultNodeId?: string | null;
   lark?: {
     enabled: boolean;
     brand?: "feishu" | "lark";
@@ -92,6 +94,7 @@ export interface UpdateAgentInput {
   workspacePath?: string;
   reasoningEffort?: "none" | "low" | "high" | "max" | null;
   permissionMode?: "ask" | "auto" | "deny" | "yolo";
+  defaultNodeId?: string | null;
   /** Write/read-path policy injected into the child. The HTTP schema accepts
    *  it, so an update must carry it or a 200 arms nothing. */
   denyWritePaths?: string[];

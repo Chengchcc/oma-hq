@@ -108,4 +108,17 @@ export const codingZh: Record<string, string> = {
   "Close open terminals and remove worktree {branch} ({project})?":
     "关闭所有终端并移除工作树 {branch}（{project}）？",
   "Workspace deleted": "工作区已删除",
+  "This machine is currently offline. Start oma link up on it first.":
+    "该机器当前离线，请先在对应设备上启动 oma link up。",
+  "Remote directory": "远端目录",
+  "No allowed roots reported by this machine. Pass --root when starting oma link.":
+    "该机器未声明允许访问的目录，请在启动 oma link 时传入 --root。",
+  "Inspect git status and diff in this terminal directory":
+    "查看当前终端目录的 Git 状态与变更 Diff",
+  "Terminal Git diff": "终端 Git 变更",
+  "Inspecting git repository…": "正在检查 Git 仓库……",
+  "This terminal directory is not a git repository.": "当前终端目录不是 Git 仓库。",
+  "Modified files ({count})": "变更文件（{count}）",
+  "Working tree is clean.": "工作区干净，暂无未提交改动。",
+  "Diff output truncated at 100 KB.": "Diff 内容超过 100 KB，已截断显示。",
 };

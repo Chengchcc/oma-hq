@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import type { AiJsonAdvisor } from "../../infra/ai-advisor.js";
 import { NotFoundError } from "../../infra/domain-errors.js";
+import type { NodeGateway } from "../nodes/gateway.js";
 import {
   buildOpsDigest,
   diagnoseRun,
@@ -38,6 +39,8 @@ export function createRuntimeOpsService(deps: {
   dbPath?: string;
   /** Optional fast LLM advisor for AI-enriched run root-cause diagnosis. */
   aiAdvisor?: AiJsonAdvisor | null;
+  /** Optional fleet metrics provider from NodeGateway (ADR 0088). */
+  getFleetMetrics?: () => ReturnType<NodeGateway["getFleetMetrics"]>;
 }) {
   const { opsStore, getAgentName, aiAdvisor } = deps;
   const resolveName = (agentId: string) => getAgentName?.(agentId) ?? agentId;
@@ -50,6 +53,7 @@ export function createRuntimeOpsService(deps: {
       heapMb: number;
       dbSizeBytes: number | null;
       subprocesses: Array<{ pid: number; cmd: string; rssKb: number; cpuSec: number }>;
+      fleet: ReturnType<NodeGateway["getFleetMetrics"]> | null;
     } {
       const mem = process.memoryUsage();
       let dbSizeBytes: number | null = null;
@@ -102,6 +106,7 @@ export function createRuntimeOpsService(deps: {
         heapMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
         dbSizeBytes,
         subprocesses,
+        fleet: deps.getFleetMetrics ? deps.getFleetMetrics() : null,
       };
     },
 

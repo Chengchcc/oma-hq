@@ -83,6 +83,8 @@ export type AcpSpawn = (command: {
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** ADR 0088: target execution node id ("local" or remote nodeId). */
+  readonly nodeId?: string;
 }) => AcpTransport;
 
 export function createNodeSpawn(graceMs: number): AcpSpawn {

@@ -102,6 +102,7 @@ export interface TelemetryFilter {
   readonly status?: string;
   readonly skill?: string;
   readonly scope?: TelemetryScope;
+  readonly nodeId?: string;
 }
 
 const WINDOW_MS: Record<OpsWindow, number> = {
@@ -122,6 +123,7 @@ export function telemetryWindowQuery(input: OpsWindow | TelemetryFilter) {
       filter.status ?? "",
       filter.skill ?? "",
       filter.scope ?? "production",
+      filter.nodeId ?? "",
     ] as const,
     queryFn: () =>
       api.getTelemetrySummary({
@@ -131,6 +133,7 @@ export function telemetryWindowQuery(input: OpsWindow | TelemetryFilter) {
         status: filter.status,
         skill: filter.skill,
         scope: filter.scope ?? "production",
+        nodeId: filter.nodeId,
       }),
   });
 }

@@ -5,6 +5,7 @@ import { chatZh } from "./chat";
 import { codingZh } from "./coding";
 import { evalsZh } from "./evals";
 import { mcpZh } from "./mcp";
+import { nodesZh } from "./nodes";
 import { observabilityZh } from "./observability";
 import { requirementsZh } from "./requirements";
 import { runsZh } from "./runs";
@@ -34,4 +35,5 @@ export const pageZh: Record<string, string> = {
   ...codingZh,
   ...todayZh,
   ...evalsZh,
+  ...nodesZh,
 };

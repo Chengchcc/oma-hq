@@ -91,6 +91,8 @@ export const agentConfigSchema = z
           .default([]),
         /** Attached projects (ADR 0023): each materializes a worktree. */
         projects: z.array(z.string().min(1)).default([]),
+        /** ADR 0088: default execution node id (omitted/empty = "local"). */
+        default_node_id: z.string().optional(),
       }),
     ),
     lark: z
@@ -204,6 +206,7 @@ export function buildAgentConfig(input: {
   maxSteps?: number;
   mcpServers?: Array<{ serverId: string; enabled: boolean }>;
   projects?: string[];
+  defaultNodeId?: string | null;
   lark?: {
     enabled?: boolean;
     appId?: string;
@@ -259,6 +262,10 @@ export function buildAgentConfig(input: {
         prev?.runtime_config.mcp_servers ??
         [],
       projects: input.projects ?? prev?.runtime_config.projects ?? [],
+      default_node_id:
+        input.defaultNodeId !== undefined
+          ? input.defaultNodeId || undefined
+          : prev?.runtime_config.default_node_id,
     },
     lark: {
       enabled: input.lark?.enabled ?? prev?.lark.enabled ?? false,
@@ -328,6 +335,7 @@ export function serializeAgentYaml(config: AgentConfig): string {
     ...rc.mcp_servers.map((s) => `    - server_id: ${q(s.server_id)}\n      enabled: ${s.enabled}`),
     "  projects:",
     ...rc.projects.map((p) => `    - ${q(p)}`),
+    ...(rc.default_node_id ? [`  default_node_id: ${q(rc.default_node_id)}`] : []),
     "lark:",
     `  enabled: ${lk.enabled}`,
     `  app_id: ${q(lk.app_id)}`,

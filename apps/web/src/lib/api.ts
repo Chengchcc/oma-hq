@@ -306,6 +306,7 @@ export const api = {
           modelId?: string;
           status?: string;
           skill?: string;
+          nodeId?: string;
           scope?: "production" | "eval" | "all";
         },
   ) => {
@@ -319,6 +320,7 @@ export const api = {
               modelId: opts.modelId || undefined,
               status: opts.status || undefined,
               skill: opts.skill || undefined,
+              nodeId: opts.nodeId || undefined,
               scope: opts.scope,
             }
           : {},
@@ -547,6 +549,7 @@ export const api = {
   launchOmaInTerminal: (id: string) =>
     unwrap(client.api.coding.terminals({ id })["launch-oma"].post()),
   codingWsTicket: () => unwrap(client.api.coding["ws-ticket"].post()),
+  codingTerminalDiff: (id: string) => unwrap(client.api.coding.terminals({ id }).diff.get()),
   // Skill packs
   listSkillPacks: () => unwrap(client.api["skill-packs"].get()),
   getSkillPackSkills: (id: string) => unwrap(client.api["skill-packs"]({ id }).skills.get()),
@@ -1038,6 +1041,15 @@ export const api = {
     if (!r.ok) throw new Error(`delete artifact failed: ${r.status}`);
     return (await r.json()) as { ok: boolean };
   },
+  listNodes: () => unwrap(client.api.nodes.get()),
+  getNode: (id: string) => unwrap(client.api.nodes({ id }).get()),
+  getNodeMetrics: (id: string) => unwrap(client.api.nodes({ id }).metrics.get()),
+  createNodePairingToken: (body?: { label?: string }) =>
+    unwrap(client.api.nodes["pairing-tokens"].post(body ?? {})),
+  updateNode: (id: string, body: { name?: string; roots?: string[]; maxConcurrentRuns?: number }) =>
+    unwrap(client.api.nodes({ id }).patch(body)),
+  revokeNode: (id: string) => unwrap(client.api.nodes({ id }).revoke.post()),
+  deleteNode: (id: string) => unwrap(client.api.nodes({ id }).delete()),
 };
 
 export type EntityLabels = {

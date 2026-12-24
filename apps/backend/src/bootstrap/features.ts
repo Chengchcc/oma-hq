@@ -25,6 +25,7 @@ import { sqliteConversationAdapter } from "../features/conversation/index.js";
 import { createConfiguredSummarizer } from "../features/conversation/summarize.js";
 import { type EvalMockAskSession, resolveEvalMockAsk } from "../features/evals/index.js";
 import { createMcpRuntimeStatusStore } from "../features/mcp/index.js";
+import { createNodeGateway, createNodeService } from "../features/nodes/index.js";
 import type {
   ProductToolsService,
   ProductToolsServiceDeps,
@@ -109,6 +110,9 @@ export async function installFeatures(services: BackendServices): Promise<Instal
 
   // ─── 2. Proposals & Agent Service ───────────────────────────
   const proposalSvc = createProposalService({ port: sqliteProposalAdapter(db), idGen: ulid });
+  const nodeSvc = createNodeService(services.db);
+  nodeSvc.ensureLocalNode();
+  const nodeGateway = createNodeGateway(nodeSvc);
 
   const busyGuard: { check: ((agentId: string) => void) | undefined } = { check: undefined };
   const workspaceLocks = createWorkspaceLockRegistry();
@@ -231,6 +235,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     getWorkflowMcpUrl: () => mcpUrls.workflow,
     getAgentConfigMcpUrl: () => mcpUrls.agentConfig,
     aiAdvisor,
+    nodeGateway,
   });
   reconcileAgent.fn = reconcileAgentImpl;
 
@@ -506,6 +511,8 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     recallByRun,
     notifyDispatcher,
     onRequestCreated,
+    nodeSvc,
+    nodeGateway,
   });
   agentRunExecutionRef = agentRunExecution;
 
@@ -523,6 +530,8 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     projectPort,
     projectSvc,
     workspaceSvc,
+    nodeSvc,
+    nodeGateway,
   });
 
   const {
@@ -677,6 +686,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     larkBotRegistry,
     closeMcpServers,
     closeSandboxProxy: async () => {
+      nodeGateway.dispose();
       await sandboxProxy?.close();
     },
     disposeSetupManager,
@@ -727,6 +737,8 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     harnessCatalog,
     codingAgentCatalog,
     servedModelKnowledge,
+    nodeSvc,
+    nodeGateway,
   });
 
   await seedDefaultTeamAndWorkflows({ config, agentSvc, codingAgentCatalog });

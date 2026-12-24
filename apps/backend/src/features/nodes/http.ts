@@ -1,0 +1,150 @@
+import { Elysia, t } from "elysia";
+import { NotFoundError } from "../../infra/domain-errors.js";
+import type { NodeGateway } from "./gateway.js";
+import type { NodeService } from "./service.js";
+
+export interface NodeRoutesOptions {
+  publicHubUrl?: () => string;
+}
+
+export function nodeRoutes(service: NodeService, gateway: NodeGateway, opts?: NodeRoutesOptions) {
+  return new Elysia()
+    .get("/api/nodes", () => ({
+      nodes: gateway.listNodesWithLive(),
+    }))
+    .get("/api/nodes/:id", ({ params }) => {
+      const rec = service.getNode(params.id);
+      if (!rec) throw new NotFoundError("Node", params.id);
+      const live = gateway.getNodeLive(rec.nodeId);
+      return {
+        node: {
+          ...rec,
+          status: live.connected ? "online" : "offline",
+          live,
+        },
+        history: gateway.getMetricsHistory(rec.nodeId),
+      };
+    })
+    .get("/api/nodes/:id/metrics", ({ params }) => {
+      const rec = service.getNode(params.id);
+      if (!rec) throw new NotFoundError("Node", params.id);
+      return {
+        nodeId: rec.nodeId,
+        live: gateway.getNodeLive(rec.nodeId),
+        history: gateway.getMetricsHistory(rec.nodeId),
+      };
+    })
+    .post(
+      "/api/nodes/pairing-tokens",
+      ({ body, request }) => {
+        const origin =
+          opts?.publicHubUrl?.() ||
+          request.headers.get("x-forwarded-origin") ||
+          new URL(request.url).origin;
+        return service.createPairingToken({
+          label: body?.label,
+          hubPublicUrl: origin,
+        });
+      },
+      {
+        body: t.Optional(
+          t.Object({
+            label: t.Optional(t.String()),
+          }),
+        ),
+      },
+    )
+    .post(
+      "/api/nodes/pair",
+      ({ body }) => {
+        return service.pairNode({
+          token: body.token,
+          name: body.name,
+          hostname: body.hostname,
+          os: body.os,
+          arch: body.arch,
+          version: body.version,
+          roots: body.roots,
+          harnesses: body.harnesses,
+          maxConcurrentRuns: body.maxConcurrentRuns,
+        });
+      },
+      {
+        body: t.Object({
+          token: t.String({ minLength: 1 }),
+          name: t.String({ minLength: 1 }),
+          hostname: t.Optional(t.String()),
+          os: t.Optional(t.Union([t.Literal("linux"), t.Literal("darwin"), t.Literal("win32")])),
+          arch: t.Optional(t.String()),
+          version: t.Optional(t.String()),
+          roots: t.Optional(t.Array(t.String())),
+          harnesses: t.Optional(
+            t.Array(
+              t.Object({
+                key: t.String(),
+                command: t.String(),
+                available: t.Boolean(),
+                version: t.Optional(t.String()),
+              }),
+            ),
+          ),
+          maxConcurrentRuns: t.Optional(t.Number()),
+        }),
+      },
+    )
+    .patch(
+      "/api/nodes/:id",
+      ({ params, body }) => {
+        const updated = service.updateNode(params.id, {
+          name: body.name,
+          roots: body.roots,
+          maxConcurrentRuns: body.maxConcurrentRuns,
+        });
+        const live = gateway.getNodeLive(updated.nodeId);
+        return {
+          node: { ...updated, status: live.connected ? "online" : "offline", live },
+        };
+      },
+      {
+        body: t.Object({
+          name: t.Optional(t.String()),
+          roots: t.Optional(t.Array(t.String())),
+          maxConcurrentRuns: t.Optional(t.Number()),
+        }),
+      },
+    )
+    .post("/api/nodes/:id/revoke", ({ params }) => {
+      gateway.disconnectNode(params.id, "revoked by operator", 4002);
+      const updated = service.revokeNode(params.id);
+      return { node: updated };
+    })
+    .delete("/api/nodes/:id", ({ params }) => {
+      gateway.disconnectNode(params.id, "deleted by operator", 4002);
+      service.deleteNode(params.id);
+      return { deleted: true, nodeId: params.id };
+    })
+    .ws("/ws/node", {
+      query: t.Object({
+        nodeId: t.String(),
+        token: t.String(),
+      }),
+      open(ws) {
+        const { nodeId, token } = ws.data.query;
+        const authed = service.authenticateNode(nodeId, token);
+        if (!authed) {
+          ws.close(4001, "unauthorized node");
+          return;
+        }
+        gateway.handleSocketOpen(nodeId, ws);
+      },
+      message(ws, message) {
+        const { nodeId } = ws.data.query;
+        const raw = typeof message === "string" ? message : JSON.stringify(message);
+        gateway.handleSocketMessage(nodeId, raw);
+      },
+      close(ws, code, reason) {
+        const { nodeId } = ws.data.query;
+        gateway.handleSocketClose(nodeId, ws, reason || `code ${code}`);
+      },
+    });
+}

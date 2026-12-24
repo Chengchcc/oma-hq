@@ -16,6 +16,7 @@ function makeTerminal(overrides: Partial<CodingTerminalRow> = {}): CodingTermina
     workspaceId: "ws-1",
     conversationId: "conv-1",
     requirementId: "req-1",
+    nodeId: "local",
     cwd: "/tmp/ws-1",
     title: "claude",
     kind: "claude",

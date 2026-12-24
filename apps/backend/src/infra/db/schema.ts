@@ -136,6 +136,8 @@ export const workspace = sqliteTable(
     baseRef: text("base_ref").notNull(),
     /** open | released. Released keeps the row: history outlives the directory. */
     status: text().notNull().default("open"),
+    /** ADR 0088: execution node owning this checkout (null = local hub host). */
+    nodeId: text("node_id"),
     createdAt: integer({ mode: "number" }).notNull(),
     updatedAt: integer({ mode: "number" }).notNull(),
   },
@@ -563,6 +565,8 @@ export const agentRun = sqliteTable(
     /** ADR 0061 D1: a terminal notice the human has not looked at yet. Set
      *  when the conversation (or the row itself) is opened. */
     resultSeenAt: integer("result_seen_at", { mode: "number" }),
+    /** ADR 0088: execution node where this run ran (null = local hub host). */
+    nodeId: text("node_id"),
   },
   (table) => [
     primaryKey({ columns: [table.runId] }),
@@ -905,6 +909,8 @@ export const codingTerminal = sqliteTable(
     cwd: text("cwd").notNull(),
     title: text("title").notNull(),
     kind: text("kind").notNull().default("shell"), // shell | oma
+    /** ADR 0088: execution node hosting this PTY (null = local hub host). */
+    nodeId: text("node_id"),
     createdAt: integer("created_at", { mode: "number" }).notNull(),
     updatedAt: integer("updated_at", { mode: "number" }).notNull(),
   },
@@ -1002,4 +1008,47 @@ export const runFeedback = sqliteTable(
     index("idx_run_feedback_exec").on(table.workflowExecutionId),
     index("idx_run_feedback_created").on(table.createdAt),
   ],
+);
+
+/** ADR 0088: Registered execution nodes (local built-in + paired remote machines). */
+export const node = sqliteTable(
+  "node",
+  {
+    nodeId: text("node_id").primaryKey(),
+    name: text().notNull(),
+    kind: text().notNull().default("remote"), // local | remote
+    hostname: text().notNull().default(""),
+    os: text().notNull().default("linux"), // linux | darwin | win32
+    arch: text().notNull().default("x64"),
+    version: text().notNull().default(""),
+    tokenHash: text("token_hash"),
+    capabilitiesJson: text("capabilities_json").notNull().default("[]"),
+    harnessesJson: text("harnesses_json").notNull().default("[]"),
+    rootsJson: text("roots_json").notNull().default("[]"),
+    maxConcurrentRuns: integer("max_concurrent_runs").notNull().default(4),
+    status: text().notNull().default("offline"), // online | offline
+    lastSeenAt: integer("last_seen_at", { mode: "number" }),
+    revokedAt: integer("revoked_at", { mode: "number" }),
+    createdAt: integer("created_at", { mode: "number" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    index("idx_node_status").on(table.status),
+    index("idx_node_kind").on(table.kind),
+  ],
+);
+
+/** ADR 0088: Short-lived one-time pairing tokens exchanged via POST /api/nodes/pair. */
+export const nodePairingToken = sqliteTable(
+  "node_pairing_token",
+  {
+    tokenId: text("token_id").primaryKey(),
+    tokenHash: text("token_hash").notNull().unique(),
+    label: text().notNull().default(""),
+    expiresAt: integer("expires_at", { mode: "number" }).notNull(),
+    usedAt: integer("used_at", { mode: "number" }),
+    usedByNodeId: text("used_by_node_id"),
+    createdAt: integer("created_at", { mode: "number" }).notNull(),
+  },
+  (table) => [index("idx_node_pairing_expires").on(table.expiresAt)],
 );

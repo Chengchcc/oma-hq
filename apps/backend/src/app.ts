@@ -9,6 +9,7 @@ import type { conversationRoutes } from "./features/conversation/http.js";
 import type { evalRoutes } from "./features/evals/http.js";
 import type { mcpRoutes } from "./features/mcp/http.js";
 import type { harnessRoutes, modelRoutes } from "./features/models/http.js";
+import type { nodeRoutes } from "./features/nodes/http.js";
 import { productToolsRoutes } from "./features/product-tools/http.js";
 import type { ProductToolsService } from "./features/product-tools/service.js";
 import type { projectRoutes } from "./features/project/http.js";
@@ -46,6 +47,7 @@ export interface FeatureSet {
   artifacts: ReturnType<typeof artifactRoutes>;
   requirements: ReturnType<typeof requirementRoutes>;
   wiki: ReturnType<typeof wikiRoutes>;
+  nodes: ReturnType<typeof nodeRoutes>;
   productTools: ProductToolsService;
 }
 
@@ -78,6 +80,7 @@ export function createApp(token: string, features: FeatureSet) {
     productTools,
     coding,
     ahp,
+    nodes,
   } = features;
   const app = new Elysia()
     .get("/health", () => ({ status: "ok" }))
@@ -131,6 +134,8 @@ export function createApp(token: string, features: FeatureSet) {
       // route) — external callers hold exactly one workflow's key, nothing
       // else. Exempt ≠ open.
       if (path.startsWith("/api/workflow-triggers/")) return undefined;
+      // ADR 0088: /api/nodes/pair carries its own single-use short-lived pairing token.
+      if (path === "/api/nodes/pair") return undefined;
       if (!checkAuthToken(headers["x-auth-token"] ?? "", token)) {
         set.status = 401;
         return { error: "Unauthorized" };
@@ -160,6 +165,7 @@ export function createApp(token: string, features: FeatureSet) {
     .use(mcp)
     .use(models)
     .use(harnesses)
+    .use(nodes)
     .use(evals);
 }
 

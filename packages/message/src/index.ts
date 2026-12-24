@@ -50,6 +50,24 @@ export type {
   MessageUsage,
 } from "./message.js";
 export {
+  NODE_CAPABILITIES,
+  NODE_PROTOCOL_VERSION,
+  type NodeCapability,
+  type NodeHarnessInfo,
+  type NodeHostKind,
+  type NodeManagedProcessInfo,
+  type NodeOs,
+  type NodeProblem,
+  type NodeProblemCode,
+  type NodePtySessionSummary,
+  type NodeSysMetrics,
+  type NodeWireFrame,
+  parseNodeWireFrame,
+  SpoolBuffer,
+  type SpoolChunk,
+  serializeNodeWireFrame,
+} from "./node-wire.js";
+export {
   ContentBlockSchema,
   ImageBlockSchema,
   MessageAuthorSchema,

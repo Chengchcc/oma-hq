@@ -37,6 +37,7 @@ import {
   providerOfModelId,
   type ServedModelKnowledge,
 } from "../features/models/index.js";
+import { type NodeGateway, type NodeService, nodeRoutes } from "../features/nodes/index.js";
 import type { ProductToolsService } from "../features/product-tools/index.js";
 import { type ProjectService, projectRoutes } from "../features/project/index.js";
 import type { WorktreeOps } from "../features/project/worktree-ops.js";
@@ -96,6 +97,7 @@ export interface FeatureRoutesWiringDeps {
     projectId: string | null | undefined,
     agentId: string,
     workspaceId?: string,
+    opts?: { nodeId?: string; cwd?: string },
   ) => Promise<CodingTarget>;
   browserWsBase: string;
   ahpHost: AhpHost;
@@ -114,6 +116,8 @@ export interface FeatureRoutesWiringDeps {
   harnessCatalog: HarnessCatalog;
   codingAgentCatalog: ReturnType<typeof createOmaModelCatalog>;
   servedModelKnowledge: ServedModelKnowledge;
+  nodeSvc: NodeService;
+  nodeGateway: NodeGateway;
 }
 
 /** Assemble the HTTP/WS FeatureSet mounted by Elysia in `createApp()`. */
@@ -162,6 +166,8 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
     harnessCatalog,
     codingAgentCatalog,
     servedModelKnowledge,
+    nodeSvc,
+    nodeGateway,
   } = deps;
 
   return {
@@ -285,6 +291,50 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
       labelResolver: entityLabels,
       listWorkspaces: () => codingWorkspaceReader.listWorkspaces(),
       listActiveRuns: () => codingWorkspaceReader.listActiveRuns(),
+      resolveNodeName: (nodeId: string) => {
+        if (nodeId === "local") return "Local Hub";
+        return nodeSvc.getNode(nodeId)?.name ?? nodeId;
+      },
+      inspectTerminalGit: async (info) => {
+        if (info.nodeId !== "local") {
+          return nodeGateway.inspectRemoteGit(info.nodeId, info.cwd);
+        }
+        const runGit = async (args: string[]) => {
+          const proc = Bun.spawn(["git", ...args], {
+            cwd: info.cwd,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, exitCode] = await Promise.all([
+            new Response(proc.stdout).text(),
+            proc.exited,
+          ]);
+          return { stdout, exitCode };
+        };
+        const inside = await runGit(["rev-parse", "--is-inside-work-tree"]);
+        if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") {
+          return { isGitRepo: false };
+        }
+        const [branchRes, statusRes, diffRes] = await Promise.all([
+          runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
+          runGit(["status", "--porcelain"]),
+          runGit(["diff", "HEAD"]),
+        ]);
+        const dirtyFiles = statusRes.stdout
+          .split("\n")
+          .map((line) => line.trimEnd())
+          .filter((line) => line.length > 0);
+        const rawDiff = diffRes.exitCode === 0 ? diffRes.stdout : (await runGit(["diff"])).stdout;
+        const MAX = 100_000;
+        const truncated = rawDiff.length > MAX;
+        return {
+          isGitRepo: true,
+          branch: branchRes.exitCode === 0 ? branchRes.stdout.trim() : "HEAD",
+          dirtyFiles,
+          diff: truncated ? rawDiff.slice(0, MAX) : rawDiff,
+          truncated,
+        };
+      },
       deleteWorkspace: async (workspaceId: string) => {
         const row = db
           .query(
@@ -472,6 +522,7 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
         };
       },
     }),
+    nodes: nodeRoutes(nodeSvc, nodeGateway),
   };
 }
 

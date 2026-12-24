@@ -23,6 +23,7 @@ export interface TelemetryQueryOptions {
   readonly modelId?: string;
   readonly status?: string;
   readonly skill?: string;
+  readonly nodeId?: string;
   /** Default "production" excludes eval runs (`authorization LIKE 'eval:%'`). */
   readonly scope?: "production" | "eval" | "all";
 }
@@ -344,6 +345,10 @@ export class RuntimeOpsStore {
       );
       args.push(opts.skill);
     }
+    if (opts.nodeId) {
+      whereParts.push("COALESCE(ar.node_id, 'local') = ?");
+      args.push(opts.nodeId);
+    }
     const whereClause = whereParts.join(" AND ");
 
     const rawRuns = this.#db
@@ -351,6 +356,7 @@ export class RuntimeOpsStore {
         `SELECT ar.run_id AS runId,
                 ar.agent_id AS agentId,
                 ar.status,
+                COALESCE(ar.node_id, 'local') AS nodeId,
                 ar.model_ref AS modelRef,
                 ar.created_at AS createdAt,
                 ar.terminal_at AS terminalAt,
@@ -363,6 +369,7 @@ export class RuntimeOpsStore {
       runId: string;
       agentId: string;
       status: string;
+      nodeId: string;
       modelRef: string;
       createdAt: number;
       terminalAt: number | null;
@@ -457,6 +464,18 @@ export class RuntimeOpsStore {
         outputTokens: number;
         cacheReadTokens: number;
         durations: number[];
+      }
+    >();
+    const byNodeMap = new Map<
+      string,
+      {
+        runs: number;
+        completed: number;
+        failed: number;
+        costUsd: number;
+        inputTokens: number;
+        outputTokens: number;
+        activeDurations: number[];
       }
     >();
     const byModelMap = new Map<
@@ -566,6 +585,23 @@ export class RuntimeOpsStore {
       ag.runs++;
       if (isCompleted) ag.completed++;
       if (isFailed) ag.failed++;
+      const nb = byNodeMap.get(r.nodeId) ?? {
+        runs: 0,
+        completed: 0,
+        failed: 0,
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        activeDurations: [],
+      };
+      nb.runs++;
+      if (isCompleted) nb.completed++;
+      if (isFailed) nb.failed++;
+      nb.costUsd += costUsd;
+      nb.inputTokens += inputTokens;
+      nb.outputTokens += outputTokens;
+      if (activeDurationMs != null) nb.activeDurations.push(activeDurationMs);
+      byNodeMap.set(r.nodeId, nb);
       ag.costUsd += costUsd;
       ag.inputTokens += inputTokens;
       ag.outputTokens += outputTokens;
@@ -824,6 +860,22 @@ export class RuntimeOpsStore {
           };
         })
         .sort((a, b) => b.failed - a.failed || b.runs - a.runs),
+      byNode: [...byNodeMap.entries()]
+        .map(([nodeId, nb]) => {
+          const terminal = nb.completed + nb.failed;
+          return {
+            nodeId,
+            runs: nb.runs,
+            completed: nb.completed,
+            failed: nb.failed,
+            successRate: terminal > 0 ? nb.completed / terminal : null,
+            costUsd: nb.costUsd,
+            tokens: nb.inputTokens + nb.outputTokens,
+            p50DurationMs: percentile(nb.activeDurations, 50),
+            p95DurationMs: percentile(nb.activeDurations, 95),
+          };
+        })
+        .sort((a, b) => b.runs - a.runs),
       failures,
       costByHour: [...costByHourMap.entries()]
         .sort((a, b) => a[0] - b[0])

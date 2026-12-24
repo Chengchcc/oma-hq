@@ -1,0 +1,519 @@
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { arch, hostname } from "node:os";
+import {
+  NODE_CAPABILITIES,
+  NODE_PROTOCOL_VERSION,
+  type NodeWireFrame,
+  parseNodeWireFrame,
+  serializeNodeWireFrame,
+} from "@chengchenccc/message";
+import { omaVersion } from "../version.js";
+import { AcpHost } from "./acp-host.js";
+import {
+  ensureNodeDir,
+  isPathAllowed,
+  type NodeLinkConfig,
+  type NodePaths,
+  normalizeHubWsUrl,
+  resolveNodePaths,
+} from "./config.js";
+import { NativePtyHost } from "./pty-host.js";
+import { collectNodeMetrics, detectNodeOs, probeHarnesses } from "./sysmon.js";
+
+export interface NodeDaemonOptions {
+  nodeId: string;
+  name: string;
+  roots: string[];
+  maxConcurrentRuns?: number;
+  paths?: NodePaths;
+  metricsIntervalMs?: number;
+}
+
+type FrameSender = (frame: NodeWireFrame) => void;
+
+/**
+ * Core harness-agnostic node runtime (`oma node`).
+ * Owns NativePtyHost + AcpHost + SysmonCollector and speaks NodeWireFrame
+ * over any transport: local UDS (`node.sock`), `--stdio` (SSH), or outbound
+ * Reverse WebSocket (`LinkClient` -> Hub `/ws/node`).
+ */
+export class NodeDaemon {
+  readonly nodeId: string;
+  readonly name: string;
+  readonly roots: string[];
+  readonly maxConcurrentRuns: number;
+  readonly paths: NodePaths;
+  readonly ptyHost: NativePtyHost;
+  readonly acpHost: AcpHost;
+
+  private readonly sinks = new Set<FrameSender>();
+  private udsServer: ReturnType<typeof Bun.listen> | null = null;
+  private metricsTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly metricsIntervalMs: number;
+  private stopped = false;
+
+  constructor(opts: NodeDaemonOptions) {
+    this.nodeId = opts.nodeId;
+    this.name = opts.name;
+    this.roots = opts.roots;
+    this.maxConcurrentRuns = Math.max(1, opts.maxConcurrentRuns ?? 4);
+    this.paths = opts.paths ?? resolveNodePaths();
+    this.metricsIntervalMs = opts.metricsIntervalMs ?? 15_000;
+
+    this.ptyHost = new NativePtyHost({
+      roots: this.roots,
+      callbacks: {
+        onData: (sessionId, data, seq) => {
+          this.broadcast({ type: "pty.data", sessionId, data, seq });
+        },
+        onExit: (sessionId, code, signal) => {
+          this.broadcast({ type: "pty.exit", sessionId, code, signal });
+        },
+      },
+    });
+
+    this.acpHost = new AcpHost({
+      roots: this.roots,
+      maxConcurrentRuns: this.maxConcurrentRuns,
+      callbacks: {
+        onSpawned: (streamId, pid) => {
+          this.broadcast({ type: "acp.spawned", streamId, pid });
+        },
+        onStdoutLine: (streamId, line) => {
+          this.broadcast({ type: "acp.stdout", streamId, line });
+        },
+        onStderrChunk: (streamId, chunk) => {
+          this.broadcast({ type: "acp.stderr", streamId, chunk });
+        },
+        onExit: (streamId, code, signal, error) => {
+          this.broadcast({
+            type: "acp.exit",
+            streamId,
+            code,
+            signal,
+            ...(error ? { error } : {}),
+          });
+        },
+      },
+    });
+  }
+
+  buildHelloFrame(): Extract<NodeWireFrame, { type: "node.hello" }> {
+    return {
+      type: "node.hello",
+      protocolVersion: NODE_PROTOCOL_VERSION,
+      nodeId: this.nodeId,
+      name: this.name,
+      hostname: hostname(),
+      os: detectNodeOs(),
+      arch: arch(),
+      version: omaVersion(),
+      capabilities: [...NODE_CAPABILITIES],
+      harnesses: probeHarnesses(),
+      roots: this.roots,
+      maxConcurrentRuns: this.maxConcurrentRuns,
+    };
+  }
+
+  collectMetrics() {
+    return collectNodeMetrics({
+      targetDir: this.roots[0] || process.cwd(),
+      activeProcesses: [
+        ...this.acpHost.getManagedProcesses(),
+        ...this.ptyHost.getManagedProcesses(),
+      ],
+    });
+  }
+
+  addSink(sender: FrameSender): () => void {
+    this.sinks.add(sender);
+    return () => {
+      this.sinks.delete(sender);
+    };
+  }
+
+  private broadcast(frame: NodeWireFrame): void {
+    for (const sink of this.sinks) {
+      try {
+        sink(frame);
+      } catch {
+        // ignore disconnected sink
+      }
+    }
+  }
+
+  handleFrame(frame: NodeWireFrame, reply: FrameSender): void {
+    try {
+      switch (frame.type) {
+        case "node.ping":
+          reply({ type: "node.pong", seq: frame.seq, ts: Date.now() });
+          return;
+        case "acp.spawn":
+          this.acpHost.spawn({
+            streamId: frame.streamId,
+            harnessKey: frame.harnessKey,
+            argv: frame.argv,
+            cwd: frame.cwd,
+            env: frame.env,
+            label: frame.label,
+          });
+          return;
+        case "acp.stdin":
+          this.acpHost.sendStdin(frame.streamId, frame.line);
+          return;
+        case "acp.kill":
+          this.acpHost.kill(frame.streamId, frame.signal);
+          return;
+        case "pty.open": {
+          const opened = this.ptyHost.open({
+            sessionId: frame.sessionId,
+            cwd: frame.cwd,
+            cols: frame.cols,
+            rows: frame.rows,
+            command: frame.command,
+            args: frame.args,
+            env: frame.env,
+            title: frame.title,
+          });
+          reply({
+            type: "pty.opened",
+            sessionId: frame.sessionId,
+            pid: opened.pid,
+            seq: opened.seq,
+            ...(opened.snapshot ? { snapshot: opened.snapshot } : {}),
+          });
+          return;
+        }
+        case "pty.attach": {
+          const replayed = this.ptyHost.attach(frame.sessionId, frame.lastSeq ?? 0);
+          const joined = replayed.chunks.map((c) => c.data).join("");
+          reply({
+            type: "pty.opened",
+            sessionId: frame.sessionId,
+            pid: replayed.pid,
+            seq: replayed.seq,
+            ...(joined ? { snapshot: joined } : {}),
+          });
+          return;
+        }
+        case "pty.data":
+          this.ptyHost.write(frame.sessionId, frame.data);
+          return;
+        case "pty.resize":
+          this.ptyHost.resize(frame.sessionId, frame.cols, frame.rows);
+          return;
+        case "pty.kill":
+          this.ptyHost.kill(frame.sessionId);
+          return;
+        case "pty.list":
+          reply({ type: "pty.list_res", reqId: frame.reqId, sessions: this.ptyHost.list() });
+          return;
+        case "git.inspect": {
+          void this.handleGitInspect(frame.reqId, frame.cwd, reply);
+          return;
+        }
+        default:
+          return;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (frame.type === "acp.spawn") {
+        reply({ type: "acp.exit", streamId: frame.streamId, code: null, error: msg });
+        return;
+      }
+      if (frame.type === "pty.open") {
+        reply({ type: "pty.exit", sessionId: frame.sessionId, code: 1, signal: null });
+      }
+      reply({
+        type: "node.error",
+        ...("streamId" in frame && frame.streamId ? { streamId: frame.streamId } : {}),
+        ...("sessionId" in frame && frame.sessionId ? { sessionId: frame.sessionId } : {}),
+        code: "NODE_HANDLER_ERROR",
+        message: msg,
+      });
+    }
+  }
+
+  private async handleGitInspect(reqId: string, cwd: string, reply: FrameSender): Promise<void> {
+    if (!isPathAllowed(cwd, this.roots)) {
+      reply({
+        type: "git.inspect_res",
+        reqId,
+        isGitRepo: false,
+        error: `Directory is outside node allowed roots: ${cwd}`,
+      });
+      return;
+    }
+    if (!existsSync(cwd)) {
+      reply({
+        type: "git.inspect_res",
+        reqId,
+        isGitRepo: false,
+        error: `Directory does not exist: ${cwd}`,
+      });
+      return;
+    }
+    const runGit = async (args: string[]) => {
+      const proc = Bun.spawn(["git", ...args], {
+        cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      return { stdout, exitCode };
+    };
+    try {
+      const inside = await runGit(["rev-parse", "--is-inside-work-tree"]);
+      if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") {
+        reply({ type: "git.inspect_res", reqId, isGitRepo: false });
+        return;
+      }
+      const [branchRes, statusRes, diffRes] = await Promise.all([
+        runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
+        runGit(["status", "--porcelain"]),
+        runGit(["diff", "HEAD"]),
+      ]);
+      const dirtyFiles = statusRes.stdout
+        .split("\n")
+        .map((line) => line.trimEnd())
+        .filter((line) => line.length > 0);
+      const rawDiff = diffRes.exitCode === 0 ? diffRes.stdout : (await runGit(["diff"])).stdout;
+      const MAX_DIFF_CHARS = 100_000;
+      const truncated = rawDiff.length > MAX_DIFF_CHARS;
+      reply({
+        type: "git.inspect_res",
+        reqId,
+        isGitRepo: true,
+        branch: branchRes.exitCode === 0 ? branchRes.stdout.trim() : "HEAD",
+        dirtyFiles,
+        diff: truncated ? rawDiff.slice(0, MAX_DIFF_CHARS) : rawDiff,
+        truncated,
+      });
+    } catch (err) {
+      reply({
+        type: "git.inspect_res",
+        reqId,
+        isGitRepo: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** Start listening on local Unix domain socket (`~/.oma/node/node.sock`). */
+  startUds(): void {
+    ensureNodeDir(this.paths);
+    if (existsSync(this.paths.socketPath)) {
+      rmSync(this.paths.socketPath, { force: true });
+    }
+    const buffers = new WeakMap<object, string>();
+    const socketSinks = new WeakMap<object, () => void>();
+    const decoder = new TextDecoder();
+
+    this.udsServer = Bun.listen({
+      unix: this.paths.socketPath,
+      socket: {
+        open: (socket) => {
+          buffers.set(socket, "");
+          const send: FrameSender = (frame) => {
+            socket.write(`${serializeNodeWireFrame(frame)}\n`);
+          };
+          socketSinks.set(socket, this.addSink(send));
+          send(this.buildHelloFrame());
+        },
+        data: (socket, chunk) => {
+          let buf = (buffers.get(socket) ?? "") + decoder.decode(chunk, { stream: true });
+          const send: FrameSender = (frame) => {
+            socket.write(`${serializeNodeWireFrame(frame)}\n`);
+          };
+          let nl = buf.indexOf("\n");
+          while (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (line) {
+              const parsed = parseNodeWireFrame(line);
+              if (parsed) this.handleFrame(parsed, send);
+            }
+            nl = buf.indexOf("\n");
+          }
+          buffers.set(socket, buf);
+        },
+        close: (socket) => {
+          socketSinks.get(socket)?.();
+          socketSinks.delete(socket);
+          buffers.delete(socket);
+        },
+        error: (socket) => {
+          socketSinks.get(socket)?.();
+          socketSinks.delete(socket);
+          buffers.delete(socket);
+        },
+      },
+    });
+
+    writeFileSync(this.paths.pidPath, `${process.pid}\n`, { mode: 0o600 });
+    this.startMetricsLoop();
+  }
+
+  startMetricsLoop(): void {
+    if (this.metricsTimer) return;
+    this.metricsTimer = setInterval(() => {
+      if (this.stopped || this.sinks.size === 0) return;
+      this.broadcast({ type: "node.metrics", metrics: this.collectMetrics() });
+    }, this.metricsIntervalMs);
+    this.metricsTimer.unref?.();
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.metricsTimer) {
+      clearInterval(this.metricsTimer);
+      this.metricsTimer = null;
+    }
+    this.acpHost.disposeAll();
+    this.ptyHost.disposeAll();
+    if (this.udsServer) {
+      this.udsServer.stop(true);
+      this.udsServer = null;
+    }
+    if (existsSync(this.paths.socketPath)) {
+      rmSync(this.paths.socketPath, { force: true });
+    }
+    if (existsSync(this.paths.pidPath)) {
+      rmSync(this.paths.pidPath, { force: true });
+    }
+  }
+}
+
+export interface LinkClientOptions {
+  daemon: NodeDaemon;
+  config: NodeLinkConfig;
+  onStatusChange?: (connected: boolean, detail?: string) => void;
+}
+
+/**
+ * Outbound Reverse WebSocket bridge (`oma link up`).
+ * Connects from any NAT/Wi-Fi laptop to Hub `/ws/node` with exponential backoff
+ * (1s -> 30s), performs `node.hello` handshake, and relays NodeWireFrame bidirectionally.
+ */
+export class LinkClient {
+  private readonly daemon: NodeDaemon;
+  private readonly config: NodeLinkConfig;
+  private readonly onStatusChange?: (connected: boolean, detail?: string) => void;
+  private ws: WebSocket | null = null;
+  private removeSink: (() => void) | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private metricsTimer: ReturnType<typeof setInterval> | null = null;
+  private backoffMs = 1_000;
+  private closed = false;
+
+  constructor(opts: LinkClientOptions) {
+    this.daemon = opts.daemon;
+    this.config = opts.config;
+    this.onStatusChange = opts.onStatusChange;
+  }
+
+  start(): void {
+    this.closed = false;
+    this.connect();
+  }
+
+  stop(): void {
+    this.closed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.metricsTimer) {
+      clearInterval(this.metricsTimer);
+      this.metricsTimer = null;
+    }
+    this.removeSink?.();
+    this.removeSink = null;
+    if (this.ws) {
+      try {
+        this.ws.close(1000, "client stop");
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  private connect(): void {
+    if (this.closed) return;
+    const url = normalizeHubWsUrl(this.config.hubUrl, this.config.nodeId, this.config.nodeToken);
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    const send: FrameSender = (frame) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(serializeNodeWireFrame(frame));
+      }
+    };
+
+    ws.onopen = () => {
+      this.backoffMs = 1_000;
+      this.removeSink?.();
+      this.removeSink = this.daemon.addSink(send);
+      send(this.daemon.buildHelloFrame());
+    };
+
+    ws.onmessage = (event) => {
+      const raw = typeof event.data === "string" ? event.data : String(event.data);
+      const frame = parseNodeWireFrame(raw);
+      if (!frame) return;
+      if (frame.type === "node.hello_ack") {
+        if (!frame.accepted) {
+          this.onStatusChange?.(false, frame.reason || "rejected by hub");
+          this.stop();
+          return;
+        }
+        this.onStatusChange?.(true, `connected (v${frame.protocolVersion})`);
+        send({ type: "node.metrics", metrics: this.daemon.collectMetrics() });
+        clearInterval(this.metricsTimer ?? undefined);
+        const interval = Math.max(5_000, frame.metricsMs || 15_000);
+        this.metricsTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            send({ type: "node.metrics", metrics: this.daemon.collectMetrics() });
+          }
+        }, interval);
+        this.metricsTimer.unref?.();
+        return;
+      }
+      this.daemon.handleFrame(frame, send);
+    };
+
+    ws.onclose = (ev) => {
+      this.removeSink?.();
+      this.removeSink = null;
+      if (this.metricsTimer) {
+        clearInterval(this.metricsTimer);
+        this.metricsTimer = null;
+      }
+      this.onStatusChange?.(false, `closed (${ev.code})`);
+      if (ev.code === 4002) {
+        this.stop();
+        return;
+      }
+      if (!this.closed) {
+        this.scheduleReconnect();
+      }
+    };
+
+    ws.onerror = () => {
+      // onclose handles reconnect
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer) return;
+    const delay = this.backoffMs;
+    this.backoffMs = Math.min(30_000, this.backoffMs * 2);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+}

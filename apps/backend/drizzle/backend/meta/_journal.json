@@ -575,6 +575,13 @@
       "when": 1797993695104,
       "tag": "0081_gifted_strong_guy",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "6",
+      "when": 1798020583820,
+      "tag": "0082_organic_owl",
+      "breakpoints": true
     }
   ]
 }

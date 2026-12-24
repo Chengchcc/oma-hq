@@ -15,6 +15,7 @@ export {
 export type {
   CodingHarness,
   PersistedTerminal,
+  RemotePtyBridge,
   SpawnInput,
   TerminalCommand,
   TerminalInfo,

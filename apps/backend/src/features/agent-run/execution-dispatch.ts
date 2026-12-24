@@ -247,6 +247,7 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
         hydratedInput = { ...input, message: { ...input.message, blocks } };
       }
     }
+    const resolvedNodeId = (await deps.resolveNodeId?.(run)) ?? undefined;
     const segment = await backend.execute(
       buildRunInput(
         run,
@@ -262,6 +263,7 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
         resumeInbox.has(runId) ? { decisions: resumeInbox.get(runId)! } : undefined,
         recallBlock,
         mcpBridge,
+        resolvedNodeId,
       ),
     );
     resumeInbox.delete(runId);

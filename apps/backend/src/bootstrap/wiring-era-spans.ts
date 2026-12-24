@@ -28,6 +28,9 @@ export function createEraSpanRecorders(deps: {
   dataDir: string;
   agentSvc: Pick<AgentService, "getById">;
   opsStore: Pick<RuntimeOpsStore, "appendRunEvent">;
+  nodeSvc?: {
+    getNode(nodeId: string): { nodeId: string; name: string; kind: string; os: string } | null;
+  };
 }) {
   const seededAgents = (): Set<string> => {
     try {
@@ -72,11 +75,22 @@ export function createEraSpanRecorders(deps: {
           persona = null;
         }
       }
+      const nodeId = agent?.config.runtime_config.default_node_id || "local";
+      const nodeInfo = deps.nodeSvc?.getNode(nodeId);
+      try {
+        deps.db.query("UPDATE agent_run SET node_id = ? WHERE run_id = ?").run(nodeId, run.runId);
+      } catch {
+        // ignore if run not yet visible
+      }
       deps.opsStore.appendRunEvent(run.runId, "span_meta", {
         "agent.name": agent?.config.name ?? run.agentId,
         // "none" groups every run of an agent that has no written persona yet.
         "agent.version": persona === null ? "none" : contentVersion(persona),
         "agent.source": seededAgents().has(run.agentId) ? "builtin" : "local",
+        "node.id": nodeId,
+        "node.name": nodeInfo?.name ?? nodeId,
+        "node.kind": nodeInfo?.kind ?? (nodeId === "local" ? "local" : "remote"),
+        "node.os": nodeInfo?.os ?? process.platform,
       });
     },
 

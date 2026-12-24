@@ -23,6 +23,7 @@ import {
   RadioIcon,
   RefreshCwIcon,
   ScaleIcon,
+  ServerIcon,
   SettingsIcon,
   TerminalIcon,
   Trash2Icon,
@@ -631,13 +632,25 @@ function NavContent() {
                 isActive={
                   pathname === "/system" ||
                   (pathname.startsWith("/system") &&
-                    !["settings", "authority"].some((r) => pathname.startsWith(`/system/${r}`)))
+                    !["settings", "authority", "machines"].some((r) =>
+                      pathname.startsWith(`/system/${r}`),
+                    ))
                 }
                 tooltip={t("Observability")}
                 render={<Link href="/system" onClick={closeMobile} />}
               >
                 <ActivityIcon />
                 <span className="truncate">{t("Observability")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                isActive={pathname.startsWith("/system/machines")}
+                tooltip={t("Machines")}
+                render={<Link href="/system/machines" onClick={closeMobile} />}
+              >
+                <ServerIcon />
+                <span className="truncate">{t("Machines")}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>

@@ -23,6 +23,7 @@ export const agentFormSchema = z.object({
       "Max steps must be a whole number of 1 or more",
     ),
   workspacePath: z.string().trim().default(""),
+  defaultNodeId: z.string().trim().default(""),
   enableLark: z.enum(["off", "on"]).default("off"),
   botDisplayName: z.string().trim().default(""),
   /** ADR 0049/0050: "worker" hides lark and makes the capability card the primary identity. */

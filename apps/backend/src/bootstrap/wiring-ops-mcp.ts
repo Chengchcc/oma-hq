@@ -21,6 +21,7 @@ import {
   fileMcpServerAdapter,
   type McpRuntimeStatusStore,
 } from "../features/mcp/index.js";
+import type { NodeGateway } from "../features/nodes/index.js";
 import { createProjectService, sqliteProjectAdapter } from "../features/project/index.js";
 import { createRuntimeOpsService, type RuntimeOpsStore } from "../features/runtime-ops/index.js";
 import {
@@ -49,6 +50,7 @@ export interface OpsAndMcpWiringDeps {
   getWorkflowMcpUrl: () => string | null;
   getAgentConfigMcpUrl: () => string | null;
   aiAdvisor?: AiJsonAdvisor | null;
+  nodeGateway?: NodeGateway;
 }
 
 /** Wire Lark setup manager, live RuntimeOps, Project service, MCP catalog +
@@ -70,6 +72,7 @@ export function wireOpsAndMcp(deps: OpsAndMcpWiringDeps) {
     getWorkflowMcpUrl,
     getAgentConfigMcpUrl,
     aiAdvisor,
+    nodeGateway,
   } = deps;
 
   let setupManager: LarkSetupManager | undefined;
@@ -114,6 +117,7 @@ export function wireOpsAndMcp(deps: OpsAndMcpWiringDeps) {
     getAgentName: (agentId: string) => entityLabels.labelsFor({ agentId })?.agentName,
     dbPath: `${config.dataDir}/backend.db`,
     aiAdvisor: aiAdvisor ?? null,
+    getFleetMetrics: nodeGateway ? () => nodeGateway.getFleetMetrics() : undefined,
   });
 
   const larkSurfaceFactsOf = async (agentId: string) => {

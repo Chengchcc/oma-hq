@@ -205,4 +205,62 @@ describe("terminal registry P2 (kind, persist, restore)", () => {
     expect(reg.getActivity("missing-id")).toBeNull();
     reg.closeAll();
   }, 10_000);
+
+  test("routes remote nodeId terminals through RemotePtyBridge without local cwd check", () => {
+    const calls: string[] = [];
+    let activeCb: {
+      onOpened?: (info: { pid: number; seq: number; snapshot?: string }) => void;
+      onData: (data: string, seq?: number) => void;
+      onExit: (code: number | null, signal: string | null) => void;
+    } | null = null;
+    const reg = createTerminalRegistry({
+      remotePty: {
+        open(nodeId, opts, callbacks) {
+          calls.push(`open:${nodeId}:${opts.cwd}`);
+          activeCb = callbacks;
+        },
+        write(nodeId, id, data) {
+          calls.push(`write:${nodeId}:${id}:${data}`);
+        },
+        resize(nodeId, id, cols, rows) {
+          calls.push(`resize:${nodeId}:${id}:${cols}x${rows}`);
+        },
+        kill(nodeId, id) {
+          calls.push(`kill:${nodeId}:${id}`);
+        },
+      },
+    });
+    const t = reg.spawn({
+      projectId: null,
+      agentId: "a",
+      nodeId: "node_mac_1",
+      cwd: "/Users/fake/nonexistent-remote-repo",
+      command: { executable: "", args: [] },
+    });
+    expect(t.nodeId).toBe("node_mac_1");
+    expect(calls[0]).toBe("open:node_mac_1:/Users/fake/nonexistent-remote-repo");
+    let seen = "";
+    let exitedCode: number | null = null;
+    const att = reg.attach(t.terminalId, {
+      onData: (d) => {
+        seen += d;
+      },
+      onStatus: (info) => {
+        exitedCode = info.exitCode;
+      },
+    });
+    expect(att).not.toBeNull();
+    activeCb!.onData("hello from mac\r\n", 1);
+    expect(seen).toBe("hello from mac\r\n");
+    expect(reg.getActivity(t.terminalId)?.tail).toContain("hello from mac");
+    reg.write(t.terminalId, "ls\n");
+    reg.resize(t.terminalId, 120, 40);
+    activeCb!.onExit(0, null);
+    expect(exitedCode).toBe(0);
+    expect(reg.get(t.terminalId)?.status).toBe("exited");
+    reg.close(t.terminalId);
+    expect(calls).toContain(`write:node_mac_1:${t.terminalId}:ls\n`);
+    expect(calls).toContain(`resize:node_mac_1:${t.terminalId}:120x40`);
+    expect(calls).toContain(`kill:node_mac_1:${t.terminalId}`);
+  });
 });

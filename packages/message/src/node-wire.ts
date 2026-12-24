@@ -1,0 +1,290 @@
+export const NODE_PROTOCOL_VERSION = 1 as const;
+
+export const NODE_CAPABILITIES = ["acp", "pty", "sysmon", "mcp_tunnel"] as const;
+export type NodeCapability = (typeof NODE_CAPABILITIES)[number];
+
+export type NodeHostKind = "local" | "remote";
+export type NodeOs = "linux" | "darwin" | "win32";
+
+export interface NodeHarnessInfo {
+  key: string;
+  command: string;
+  available: boolean;
+  version?: string;
+}
+
+export interface NodeManagedProcessInfo {
+  pid: number;
+  kind: "acp" | "pty";
+  label: string;
+  sessionId: string;
+  rssMb: number;
+  cpuPct: number;
+  uptimeSec: number;
+}
+
+export type NodeProblemCode =
+  | "low_disk"
+  | "high_mem"
+  | "high_load"
+  | "pty_orphaned"
+  | "harness_missing";
+
+export interface NodeProblem {
+  code: NodeProblemCode;
+  severity: "warn" | "error";
+  message: string;
+}
+
+export interface NodeSysMetrics {
+  ts: number;
+  cpuCount: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  cpuPct: number;
+  memTotalMb: number;
+  memUsedMb: number;
+  memPct: number;
+  diskFreeGb: number;
+  diskTotalGb: number;
+  diskPct: number;
+  batteryPct?: number | null;
+  batteryCharging?: boolean | null;
+  activeAcp: number;
+  activePty: number;
+  managedProcesses: NodeManagedProcessInfo[];
+  problems: NodeProblem[];
+}
+
+export interface NodePtySessionSummary {
+  sessionId: string;
+  pid: number;
+  cwd: string;
+  title?: string;
+  cols: number;
+  rows: number;
+  createdAt: number;
+  alive: boolean;
+  latestSeq: number;
+}
+
+export type NodeWireFrame =
+  | {
+      type: "node.hello";
+      protocolVersion: number;
+      nodeId: string;
+      name: string;
+      hostname: string;
+      os: NodeOs;
+      arch: string;
+      version: string;
+      capabilities: NodeCapability[];
+      harnesses: NodeHarnessInfo[];
+      roots: string[];
+      maxConcurrentRuns: number;
+    }
+  | {
+      type: "node.hello_ack";
+      accepted: boolean;
+      protocolVersion: number;
+      reason?: string;
+      heartbeatMs: number;
+      metricsMs: number;
+    }
+  | { type: "node.ping"; seq: number; ts: number }
+  | { type: "node.pong"; seq: number; ts: number }
+  | { type: "node.metrics"; metrics: NodeSysMetrics }
+  | {
+      type: "acp.spawn";
+      streamId: string;
+      harnessKey: string;
+      argv: string[];
+      cwd: string;
+      env?: Record<string, string>;
+      label?: string;
+    }
+  | { type: "acp.spawned"; streamId: string; pid: number }
+  | { type: "acp.stdin"; streamId: string; line: string }
+  | { type: "acp.stdout"; streamId: string; line: string }
+  | { type: "acp.stderr"; streamId: string; chunk: string }
+  | { type: "acp.kill"; streamId: string; signal?: "SIGTERM" | "SIGKILL" }
+  | {
+      type: "acp.exit";
+      streamId: string;
+      code: number | null;
+      signal?: string | null;
+      error?: string;
+    }
+  | {
+      type: "pty.open";
+      sessionId: string;
+      cwd: string;
+      cols: number;
+      rows: number;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      title?: string;
+    }
+  | {
+      type: "pty.opened";
+      sessionId: string;
+      pid: number;
+      seq: number;
+      snapshot?: string;
+    }
+  | { type: "pty.attach"; sessionId: string; lastSeq?: number }
+  | { type: "pty.data"; sessionId: string; data: string; seq?: number }
+  | { type: "pty.resize"; sessionId: string; cols: number; rows: number }
+  | { type: "pty.kill"; sessionId: string }
+  | { type: "pty.exit"; sessionId: string; code: number | null; signal?: string | null }
+  | { type: "pty.list"; reqId: string }
+  | { type: "pty.list_res"; reqId: string; sessions: NodePtySessionSummary[] }
+  | { type: "git.inspect"; reqId: string; cwd: string }
+  | {
+      type: "git.inspect_res";
+      reqId: string;
+      isGitRepo: boolean;
+      branch?: string;
+      dirtyFiles?: string[];
+      diff?: string;
+      truncated?: boolean;
+      error?: string;
+    }
+  | {
+      type: "node.error";
+      streamId?: string;
+      sessionId?: string;
+      code: string;
+      message: string;
+    };
+
+const VALID_FRAME_TYPES = new Set<NodeWireFrame["type"]>([
+  "node.hello",
+  "node.hello_ack",
+  "node.ping",
+  "node.pong",
+  "node.metrics",
+  "acp.spawn",
+  "acp.spawned",
+  "acp.stdin",
+  "acp.stdout",
+  "acp.stderr",
+  "acp.kill",
+  "acp.exit",
+  "pty.open",
+  "pty.opened",
+  "pty.attach",
+  "pty.data",
+  "pty.resize",
+  "pty.kill",
+  "pty.exit",
+  "pty.list",
+  "pty.list_res",
+  "git.inspect",
+  "git.inspect_res",
+  "node.error",
+]);
+
+export function serializeNodeWireFrame(frame: NodeWireFrame): string {
+  return JSON.stringify(frame);
+}
+
+export function parseNodeWireFrame(raw: string): NodeWireFrame | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const type = (parsed as { type?: unknown }).type;
+    if (typeof type !== "string" || !VALID_FRAME_TYPES.has(type as NodeWireFrame["type"])) {
+      return null;
+    }
+    return parsed as NodeWireFrame;
+  } catch {
+    return null;
+  }
+}
+
+export interface SpoolChunk {
+  seq: number;
+  data: string;
+  bytes: number;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+/**
+ * Bounded byte-capped ring buffer for PTY/ACP terminal replay across
+ * client reconnects and Hub restarts. Sequence numbers are monotonic 1..N.
+ */
+export class SpoolBuffer {
+  private readonly maxBytes: number;
+  private readonly chunks: SpoolChunk[] = [];
+  private totalBytes = 0;
+  private seq = 0;
+  private oldestDroppedSeq = 0;
+
+  constructor(maxBytes = 1024 * 1024) {
+    this.maxBytes = Math.max(64, maxBytes);
+  }
+
+  append(data: string): number {
+    this.seq += 1;
+    if (!data) return this.seq;
+
+    let slice = data;
+    const encoded = textEncoder.encode(slice);
+    let bytes = encoded.byteLength;
+    if (bytes > this.maxBytes) {
+      // Keep the tail that fits within maxBytes.
+      slice = textDecoder.decode(encoded.subarray(encoded.byteLength - this.maxBytes));
+      bytes = textEncoder.encode(slice).byteLength;
+      if (this.chunks.length > 0) {
+        const last = this.chunks[this.chunks.length - 1];
+        if (last) this.oldestDroppedSeq = Math.max(this.oldestDroppedSeq, last.seq);
+      }
+      this.chunks.length = 0;
+      this.totalBytes = 0;
+    }
+    this.chunks.push({ seq: this.seq, data: slice, bytes });
+    this.totalBytes += bytes;
+
+    while (this.totalBytes > this.maxBytes && this.chunks.length > 1) {
+      const removed = this.chunks.shift();
+      if (!removed) break;
+      this.totalBytes -= removed.bytes;
+      this.oldestDroppedSeq = Math.max(this.oldestDroppedSeq, removed.seq);
+    }
+    return this.seq;
+  }
+
+  latestSeq(): number {
+    return this.seq;
+  }
+
+  byteLength(): number {
+    return this.totalBytes;
+  }
+
+  since(lastSeq: number): { truncated: boolean; chunks: Array<{ seq: number; data: string }> } {
+    const truncated = lastSeq < this.oldestDroppedSeq;
+    const result: Array<{ seq: number; data: string }> = [];
+    for (const chunk of this.chunks) {
+      if (chunk.seq > lastSeq) {
+        result.push({ seq: chunk.seq, data: chunk.data });
+      }
+    }
+    return { truncated, chunks: result };
+  }
+
+  snapshot(): string {
+    return this.chunks.map((c) => c.data).join("");
+  }
+
+  clear(): void {
+    this.chunks.length = 0;
+    this.totalBytes = 0;
+    this.oldestDroppedSeq = this.seq;
+  }
+}

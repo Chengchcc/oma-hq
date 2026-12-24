@@ -22,6 +22,7 @@ function terminalOf(fields: {
     workspaceId: null,
     conversationId: null,
     requirementId: null,
+    nodeId: "local",
     cwd: fields.cwd,
     title: "bash",
     kind: "shell",

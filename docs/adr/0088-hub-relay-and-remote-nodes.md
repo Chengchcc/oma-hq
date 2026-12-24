@@ -1,0 +1,221 @@
+# ADR 0088: Hub · Manager · Link/Node 多机解耦架构与 Phase 1 实施蓝图
+
+- **状态**：Accepted for Phase 1（2026-12-23 定稿）
+- **日期**：2026-12-23
+- **相关**：[设计哲学](../architecture/design-philosophy.md)、[ADR 0030](./0030-control-plane-positioning.md)、[ADR 0040](./0040-run-contract-acp-surface-contract-ahp.md)、[ADR 0077](./0077-requirement-owns-the-workspace.md)、[ADR 0083](./0083-coding-workspace-herdr-dual-view.md)
+
+## 1. 背景与核心问题
+
+当前 `apps/backend` 把三类生命周期完全不同的职责耦合在**同一个 OS 进程**内：
+1. **外部通信与安全接入**（Web BFF/AHP WS、飞书出入站网关、票据与认证）；
+2. **产品控制面与业务事实**（SQLite 账本、PA 编排、Workflow 引擎、Agent Lab 评测、Wiki）；
+3. **单机进程与磁盘执行**（`AcpSpawn` 子进程、`bun-pty` `TerminalRegistry`、`git worktree`、`node:fs`）。
+
+这带来三个直接限制：
+- **无法跨机器协同**：用户的本地 MacBook（位于 NAT 后，有私有代码库、本机 Claude/Codex/omp 登录态、浏览器/Xcode 环境）与远程 GPU / Linux 开发机无法接入同一个 OmaHQ 控制面；
+- **后端发版重启必杀终端与在途任务**：`TerminalRegistry` 与 ACP 子进程 fd 直接挂在 `apps/backend` 进程内，重启后端会向子进程发送 `SIGHUP`；
+- **无需依赖外部 `herdr`，也无需另起新 CLI 二进制**：
+  1. OmaHQ 在 ADR 0083 中实现的 `features/coding/`（常驻 `bun-pty` + ring-buffer 回放 + `pty-state` 语义状态识别 + 多 Harness 启动 + Worktree Git Diff）已经是成熟的内置终端宿主内核；
+  2. `apps/oh-my-agent`（`oma`）本身就是项目的 **Universal CLI**（已内置 `oma gateway up/down/status/doctor`、`oma update`、`oma setup` 等按需懒加载子命令，并通过 `.github/workflows/publish.yml` OIDC 发布到 npm）。将 `oma node`、`oma link` 与 `oma attach` 直接作为 Universal CLI 的子命令集成进去，用户装一个 `oma` 即可跑通全角色，同时**执行层本身保持 100% Harness 无关**（像 `oma gateway` 一样不加载 `oma` 模型运行时，平等驱动本机的 `claude` / `codex` / `omp` / `pi` / `oma`）。
+
+---
+
+## 2. 核心架构决策
+
+### D1 四组件职责分层（支持单机合一与多机拆分）
+
+借鉴 `nwverse/persona` 的 `Hub / Manager / Link / Resident Node` 分层，同时结合 OmaHQ 的 Universal CLI 与内置终端体系：
+
+```
+ Web / 手机浏览器 / 飞书 (apps/lark-bot)
+        │  HTTPS / WSS (/ws/ahp, /ws/coding/:id)
+        ▼
+ ┌──────────────────────────────────────────────────────────────────┐
+ │ 1. Hub（通信与中继边界）                                          │
+ │  - 认证、一次性配对码 +「这是我的电脑」二次确认、凭据吊销        │
+ │  - Web/Lark 连接、推送、独立大流中继 (/ws/node-link)             │
+ │  - 铁律：零模型调用、零子进程执行、不直连工作区磁盘              │
+ └──────────────────────────────┬───────────────────────────────────┘
+                                │ Phase 1-2: 同进程模块边界
+                                │ Phase 3:   可拆分为独立公网薄 Hub 进程
+                                ▼
+ ┌──────────────────────────────────────────────────────────────────┐
+ │ 2. Manager（产品控制面 · apps/backend 核心业务）                  │
+ │  - SQLite 唯一事实源（会话账本、需求、Workflow、Eval、Wiki）     │
+ │  - PA 编排、机器注册表 (NodeRegistry)、跨机工作区与终端路由      │
+ └──────┬───────────────────────┼───────────────────────┬───────────┘
+        │ ① 本机直连            │ ② SSH 免配置直连      │ ③ 出站 Relay (NAT 穿透)
+        │ Unix Socket           │ ssh <host>            │ oma link up ──► WSS /ws/node-link
+        │                       │   oma node --stdio    │   ──► 本地 node-attach.sock
+        ▼                       ▼                       ▼
+ ┌──────────────────────────────────────────────────────────────────┐
+ │ 3. Resident Node（每台电脑常驻 `oma node up -d` · Harness 无关）  │
+ │  ├─ node-attach.sock ◄── 控制面唯一入口（传输层无关，支持续传）  │
+ │  ├─ 内置 NativePtyHost：                                         │
+ │  │    常驻 bun-pty + ring-buffer + pty-state (working/blocked)   │
+ │  │    + 多端同屏附着（Web /coding + Phase 2 本地 `oma attach`）  │
+ │  ├─ ACP Runtime 宿主：                                           │
+ │  │    本地拉起 claude / codex / omp / pi / oma 等子进程并缓冲事件│
+ │  ├─ node.sock ◄── Phase 2 本地 `oma attach`、CLI Hook、本地 MCP  │
+ │  └─ Workspace & Sysmon：git worktree/status/diff、机器负载/磁盘  │
+ └──────────────────────────────────────────────────────────────────┘
+```
+
+### D2 集成进 Universal CLI `oma`（零新增 npm 包，免 OIDC 额外配置）
+- **子命令面**（在 `apps/oh-my-agent/src/main.ts` 顶部像 `args.gateway` 一样**懒加载**，绝不初始化 `createModelRuntime()` 或 TUI）：
+  - `oma node <up|down|status|doctor|--stdio>`：管理本机常驻执行节点守护进程（直接复用 `apps/oh-my-agent/src/core/gateway/daemon.ts` 的 detached pidfile/log 机制）；
+  - `oma link <pair|up|down|status>`：管理到远端 Hub 的主动出站连接器（`oma link up` 时若检测到本地 `oma node` 未启动，自动先拉起 `oma node up -d`）；
+  - `oma attach [terminalId]` / `oma node ls`（Phase 2）：在本地 Mac 终端原生附着到 `oma node` 托管的任意 PTY 槽位。
+- **契约归属**：跨进程 Node Wire 协议类型、NDJSON 帧编解码与环形缓冲 `SpoolBuffer` 直接放入已有的零运行时依赖契约包 **`packages/api-contract/src/node-wire.ts`**（通过 `@chengchenccc/api-contract` barrel 导出）。
+  - **为什么不新建 workspace 包**：`.github/workflows/publish.yml` 采用 npm OIDC Trusted Publishing（无静态 `NPM_TOKEN`），新增未在 npmjs.com 预注册 OIDC 的包会导致发版流水线失败；复用已走通 OIDC 的 `@chengchenccc/api-contract` 与 `@chengchenccc/oh-my-agent` 可零阻碍随版本发布。
+
+### D3 自研精简内置 `NativePtyHost`，不依赖外部 `herdr`
+- 在 `oma node` 内提供内置的 **`NativePtyHost`**（与 `apps/backend/src/features/coding/` 同源的 `bun-pty` + ring-buffer + `pty-state` 语义检测，状态快照存放在本机 `~/.oma/node/terminals.json`），保留薄接口 `TerminalHost` 以便未来可选扩展外部宿主。
+- 多端同时连接同一 PTY 时采用 **`latest-active` 尺寸策略**：仅最近一次产生键盘输入的客户端触发 `pty.resize(cols, rows)`，只读观看端不抢终端尺寸。
+
+### D4 连接器（`oma link`）与常驻节点（`oma node`）解耦 + 闪断无损续传
+- `oma node` 只监听本地 `~/.oma/node/node-attach.sock`（权限 `0600`），不感知公网与重连；`local`、`ssh <host> oma node --stdio`、`oma link up` 三种模式全部桥接到这同一个 Socket。
+- **控制流与大数据流分流**：主控制通道单帧上限 ≤ 256 KiB；PTY 实时字节流与大产物传输通过流通道隔离或分片节流，防止慢网大包饿死 10s ping / 5s pong 心跳。
+- **闪断续传（`rpc.resume`）**：Node 为每个活跃 ACP Run 与 PTY 维护单调递增 `seq` 的 `SpoolBuffer`（保留 60s 窗口），Manager 维护 30s 宽限窗口；闪断重连后发送 `rpc.resume { connectionGen, cursors }` 补齐断联期间帧，不杀进程、不丢输出。
+- **SQLite 事务铁律**：Manager 调用任何跨 Node RPC 前必须先结束 SQLite 事务，严禁持锁等待网络 I/O。
+
+### D5 安全边界与协议版本协商
+- **一次性配对码 +「这是我的电脑」确认**：配对码 10 分钟有效、单次兑换长期 `node_token`（数据库仅存 SHA-256 `token_hash`）；新配对机器初始 `trust_status = "pending"`，必须由已登录用户在 Web `/system/machines` 点击 **Confirm（确认是我的电脑）** 后才允许派发任务或操作工作区；吊销凭据立即以 WS close code `4002` 断开且 `oma link` 停止自动重连。
+- **目录白名单与本机密钥自治**：`oma node` 配置 `allowedRoots: string[]`（默认 `[~/.oma/node/workspaces]` 加配对/启动时 `--root ~/code` 指定的目录），所有工作区与 Git RPC 严格校验 `realpath` 落在白名单内；远程机器上的 Agent 默认使用该机器自身的 CLI 登录态与模型配置，云端不下发主站 API Key。
+- **协议版本协商**：`node.hello` 强制携带 `{ protocolVersion: 1, capabilities: string[], buildVersion: string }`，主版本不兼容握手即拒（`protocol_mismatch`），同版本按 `capabilities` 动态裁剪。
+
+### D6 路由本体：`Machine (Node)` 与 `Agent (人设)` 正交
+- **人设（Who）** 与 **机器（Where）** 分离；目标机器解析优先级：
+  1. 本次 Run / 新建终端或工作区显式指定的 `nodeId`；
+  2. 目标 `Workspace` / `Project` 绑定的 `nodeId`；
+  3. 目标 `Agent` 配置中的 `preferredNodeId`；
+  4. 默认 `"local"`。
+
+### D7 全链路跨机可观测性（Fleet Observability & ERA Node Attribution）
+执行下沉到独立 `oma node` 与远程机器后，可观测体系（`System -> Observability` 与 ADR 0085/0087 ERA Span）必须同步升级，消除三个盲区：
+1. **子进程与宿主机指标下沉采集（替代单机 `/proc` `ppid` 扫描）**：
+   - 现有 `runtime-ops/service.ts:getSystemMetrics()` 仅扫描 Linux `/proc` 中 `ppid === backend.pid` 的直系子进程——迁入独立 `oma node` 或远程 macOS（无 `/proc`）后会直接变空；
+   - 改为由每个 `oma node` 的 `SysmonCollector` 跨平台（Linux `/proc` + `statfs`；macOS `sysctl vm.loadavg` / `vm_stat` / `ps` / `pmset -g batt` / `statfs`）每 15s 上报：**宿主机资源**（CPU/每核负载 `load1/cores`、内存、工作区挂载盘剩余空间、电池电量）、**该节点托管的活跃子进程明细**（`pid, kind: "acp"|"pty", runId?, terminalId?, harness?, cmd, rssKb, cpuSec`）以及**结构化健康告警 `problems`**（`disk_low < 2GB/512MB`、`load_high`、`memory_low`）；
+   - 后端维护每台机器最近 24h 的 1 分钟降采样内存环形缓冲（最新快照落盘 `machine_node.health_json`，避免每秒高频刷写单文件 SQLite WAL），`GET /api/ops/system-metrics` 汇总返回 `hub` 自身指标 + `nodes[]` 集群指标与全集群活跃子进程。
+2. **Run / ERA Span 机器归因与断网等待剥离**：
+   - `agent_run` 表新增 `node_id` 列（默认 `"local"`）；`wiring-era-spans.ts` 在写入 `span_meta` 时同步记录 `"node.id"`、`"node.name"`、`"node.kind"`（`local|link|ssh`）、`"node.os"` 与 `"relay.rtt_ms"`；
+   - 当远程节点在 Run 执行中途发生网络闪断与 `rpc.resume` 重连时，`NodeConnectionManager` 向 `agent_run_event` 追加 `node_link_interrupted` 与 `node_link_resumed { replayedFrames }` 事件：
+     - **ERA Span 树**将其投影为显式的 `relay_interrupted` 区间，一眼区分「模型/工具卡慢」与「笔记本切 Wi-Fi 断网 12 秒」；
+     - **有效耗时计算**（对齐 ADR 0085 D2 剥离 HITL 人工等待）：计算模型/工具纯活跃耗时与 TTFT 时支持识别断链挂起窗口；
+     - **AI 根因诊断（`runtime-ops/diagnose.ts`）**：注入执行节点的健康告警（如远程磁盘满）与断链事件，准确归因环境故障。
+3. **可观测大盘按机器聚合与筛选（`/system` + `/today`）**：
+   - `GET /api/telemetry/summary` 支持 `?nodeId=` 过滤，并在 `byAgent` / `byModel` 旁新增 **`byNode` 聚合维度**（各机器运行次数、成功率、P50/P95 耗时、Token 花费、断链重连次数）；
+   - Web `/system`（Observability）顶部展示 **Fleet 集群健康条**（在线机器数、RTT、磁盘/负载告警、全集群子进程列表），支持按 `Machine` 筛选统计与 Trace，每条 Run 与 ERA Span 抽屉均展示执行机器徽标。
+
+---
+
+## 3. Phase 1 详细实施蓝图（供执行模型直接按步落地）
+
+> **Phase 1 目标闭环**：在 `@chengchenccc/api-contract` 定义 `node-wire` 协议，在 `apps/oh-my-agent` 落地 `oma node` + `oma link`，在 `apps/backend` 落地 `features/nodes` 网关、`NodeConnectionManager` 与跨机可观测（Fleet Metrics + ERA 机器归因 + `byNode` 聚合），在 `apps/web` 落地 `/system/machines` 与 `/system` 机器维度监控，打通 **跨机 Agent ACP 派单** 与 **`/coding` 远程多机终端 + Git Worktree/Diff**。
+>
+> **留给 Phase 2 / 3（Phase 1 不做）**：本地 `oma attach` CLI 交互直连、单会话 `--plugin-dir` CLI Hook 与原生 JSONL 存量发现、远程 `product-tools` MCP 反向隧道（Phase 1 仅在 `nodeId === "local"` 时挂载 `127.0.0.1:3005` MCP）、`Hub` 与 `Manager` 拆成两个物理进程。
+
+### Step 1：契约层（`packages/api-contract/src/node-wire.ts`）
+在 `packages/api-contract/src/node-wire.ts` 定义并在 `packages/api-contract/src/index.ts` re-export（配单测 `node-wire.test.ts`）：
+1. **协议与握手**：
+   - `NODE_PROTOCOL_VERSION = 1`
+   - `NodeCapability = "acp.v1" | "pty.v1" | "workspace.git.v1" | "sysmon.v1"`
+   - `NodeHelloParams { protocolVersion: number; nodeId?: string; buildVersion: string; capabilities: NodeCapability[]; system: NodeSystemInfo; harnesses: NodeHarnessInfo[]; allowedRoots: string[] }`
+   - `NodeHelloResult { accepted: boolean; connectionGen: string; trustStatus: "trusted" | "pending" | "revoked"; pingIntervalMs: number; pingTimeoutMs: number; reason?: string }`
+   - `NodeResumeParams { connectionGen: string; acpCursors: Record<string, number>; ptyCursors: Record<string, number> }`
+2. **四组业务 RPC & 流事件载荷**：
+   - **ACP**：`acp.spawn { runId, harness, argv, cwd, env }`、`acp.stdin { runId, line }`、`acp.stdout { runId, seq, line }`（Node → Manager 事件）、`acp.exit { runId, exitCode, signal }`（Node → Manager 事件）、`acp.kill { runId, force?: boolean }`；
+   - **PTY**：`pty.spawn { terminalId, cwd, executable, args, env, cols, rows, title, kind }`、`pty.list {}`、`pty.attach { terminalId, afterSeq?: number }`、`pty.data { terminalId, seq, data }`（Node → Manager 事件）、`pty.input { terminalId, data }`、`pty.resize { terminalId, cols, rows }`、`pty.respawn { terminalId, executable?, args? }`、`pty.close { terminalId }`、`pty.status { terminalId, status, exitCode, lastOutputAt, agentState }`；
+   - **Workspace/Git**：`workspace.ensure { projectId, repoUrl?, localPath?, workspaceId, branch }`、`workspace.status { cwd }` → `{ branch, ahead, behind, dirty, ready }`、`workspace.diff { cwd }` → `{ diff, truncated }`、`workspace.remove { projectId, cwd }`；
+   - **Sysmon（可观测载荷）**：`metrics.sample`（Node → Manager 每 15s 推送：`load1, cores, memUsedBytes, memAvailBytes, diskFreeBytes, diskTotalBytes, batteryPct, charging, subprocesses: NodeSubprocessInfo[], problems: NodeHealthProblem[]`）。
+3. **纯函数 `SpoolBuffer<T>` 与 NDJSON RPC 帧工具**：
+   - 单调 `seq` 环形缓冲（按条目数/字节上限裁剪，`replayAfter(seq)` 返回 `{ frames, truncated }`）；
+   - JSON-RPC 2.0 风格请求/响应/通知编码与解析器（无任何 Node/Bun 专属 I/O 依赖）。
+
+### Step 2：Universal CLI 子命令（`apps/oh-my-agent`）
+1. `apps/oh-my-agent/package.json`：dependencies 增加 `"@chengchenccc/api-contract": "workspace:*"` 与 `"bun-pty"`（与 `apps/backend/package.json` 同版本）。
+2. `apps/oh-my-agent/src/cli/args.ts` & `src/main.ts`：
+   - 像 `gateway` 一样把首词 `node` 与 `link` 识别为保留子命令（在 `main.ts` 最上方早于 `createModelRuntime()` 懒加载 `./cli/node-commands.js` 与 `./cli/link-commands.js`）：
+     - `oma node up [-d] [--root <dir>...] [--socket <path>]`
+     - `oma node down | status | doctor`
+     - `oma node --stdio [--socket <path>]`
+     - `oma link pair --hub <url> --code <code> [--name <name>] [--root <dir>...]`
+     - `oma link up [-d]`
+     - `oma link down | status`
+3. `apps/oh-my-agent/src/core/node/`：
+   - `resident-server.ts`：监听 `~/.oma/node/node-attach.sock`（`0600`），承载：
+     - `NativePtyHost`（常驻 `bun-pty` + ring-buffer + ANSI 剥离与 `working/blocked/idle` 判定 + `latest-active` resize）；
+     - `AcpProcessHost`（按 `runId` 拉起本机 `oma`/`claude`/`omp`/`pi` ACP 子进程，用 `childEnv` 过滤环境，输出写入 `SpoolBuffer`）；
+     - `WorkspaceGitHost`（强制 `realpath` 白名单校验，执行 `git status` / `git diff` / `git worktree`）；
+     - `SysmonCollector`（跨 Linux/macOS 15s 采样 OS/CPU/每核负载/内存/磁盘/电量、本节点托管的 ACP+PTY 子进程 RSS/CPU 明细与 `problems` 健康告警，探测 PATH 上的可用 Harness）。
+   - `stdio-bridge.ts`：若 `node-attach.sock` 可连则双向转发 `process.stdin/stdout` ↔ socket；否则原地启动单会话实例。
+   - `link-client.ts`：读取 `~/.oma/node/link.json`（`0600`），确保本地 `oma node` 已运行，主动连接 `wss://<hub>/ws/node-link`（Header `Authorization: Bearer <nodeToken>`），维护心跳与 1s→60s 退避重连（`4002` 停止）。
+
+### Step 3：数据库 Schema 与迁移（`apps/backend/src/infra/db/schema.ts`）
+1. 新增 2 张表：
+   - `machineNode`（表名 `machine_node`）：`nodeId` (`text PK`), `name` (`text notNull`), `kind` (`text notNull` — `"local"|"link"|"ssh"`), `trustStatus` (`text notNull` — `"trusted"|"pending"|"revoked"`), `tokenHash` (`text`), `sshTarget` (`text`), `allowedRootsJson` (`text notNull default "[]"`), `systemInfoJson` (`text`), `harnessesJson` (`text notNull default "[]"`), `healthJson` (`text`), `lastSeenAt` (`integer`), `createdAt` (`integer notNull`)。
+   - `machinePairingToken`（表名 `machine_pairing_token`）：`codeHash` (`text PK`), `labelHint` (`text`), `expiresAt` (`integer notNull`), `redeemedNodeId` (`text`), `createdAt` (`integer notNull`)。
+2. 现有表加列（全部带默认值，零数据破坏）：
+   - `agentRun`（`agent_run`）：增加 `nodeId: text("node_id").notNull().default("local")`（用于 Run/Trace/统计的机器归因）；
+   - `workspace`：增加 `nodeId: text("node_id").notNull().default("local")`；
+   - `codingTerminal`：增加 `nodeId: text("node_id").notNull().default("local")`；
+   - `project`：增加 `defaultNodeId: text("default_node_id").notNull().default("local")`、`remoteLocalPath: text("remote_local_path")`。
+3. 运行 `cd apps/backend && bunx drizzle-kit generate --config drizzle.backend.config.ts` 生成迁移 SQL 与 snapshot，**同步把根 `AGENTS.md` 中的 `33 tables` 更新为 `35 tables`**。
+
+### Step 4：后端 `features/nodes`、三处执行接缝与跨机可观测（`apps/backend`）
+1. 新建 `apps/backend/src/features/nodes/`（`domain.ts`, `ports.ts`, `adapter-sqlite.ts`, `connection-manager.ts`, `service.ts`, `http.ts`, `http.test.ts`, `index.ts`）：
+   - REST + WS 路由：`GET /api/nodes`（含实时 `online`、`rttMs`、`health` 与 24h 1 分钟降采样环形缓冲序列）、`POST /api/nodes/pair`、`POST /api/nodes/pair/redeem`、`POST /api/nodes/ssh`、`POST /api/nodes/:id/confirm`、`PATCH /api/nodes/:id`、`DELETE /api/nodes/:id`（`4002` 踢下线，禁止删 `"local"`）、`WS /ws/node-link`。
+   - **本机双模自举**：启动自动 seed `"local"` 节点；若 `OMA_LOCAL_NODE_SOCKET`（或 `~/.oma/node/node-attach.sock`）可连则走常驻 `oma node`（重启后端零杀终端），否则自动回退到进程内 `TerminalRegistry` / `createNodeSpawn` / `worktreeOps`（既有单测 100% 免改通过）。
+2. 接入三条执行链路：
+   - **`wiring-agent-run.ts`**：按 D6 解析 `targetNodeId` 并写入 `agent_run.node_id`；远程节点校验 `trusted && online`，通过 `RelayAcpTransport` 对接 `AcpBackend`（Phase 1 远程节点跳过 `127.0.0.1:3005` 本地 MCP 注入）。
+   - **`features/coding/`**：`POST /api/coding/terminals` 接受 `nodeId` 并代理到 `NodeConnectionManager` 的 `pty.*` RPC；`GET /api/coding/workspaces` 返回 `nodeId`、`nodeName`、`nodeOnline`。
+   - **`features/project/worktree-ops.ts`**：当 `workspace.nodeId !== "local"` 时转发 `workspace.status / diff / remove`。
+3. 接入跨机可观测（`features/runtime-ops/` + `wiring-era-spans.ts`）：
+   - **`wiring-era-spans.ts`**：`span_meta` 写入 `"node.id"`, `"node.name"`, `"node.kind"`, `"node.os"`, `"relay.rtt_ms"`；远程 Run 遇闪断/恢复时追加 `node_link_interrupted` / `node_link_resumed` 事件，并在 `era-spans.ts` 投影为显式 `relay_interrupted` Span、从纯活跃耗时中剥离断网等待；
+   - **`runtime-ops/service.ts:getSystemMetrics()`**：合并 `hub` 进程指标与所有在线 `nodes` 上报的 `subprocesses` + `health` + `problems`（不再漏掉常驻 `oma node` 或远程 Mac 上的子进程）；
+   - **`runtime-ops/store.ts:telemetrySummary()` & `diagnose.ts`**：支持 `nodeId` 过滤，新增 `byNode` 聚合统计，并在 `diagnoseRun` 注入节点健康告警与断链记录。
+
+### Step 5：前端机器管理、可观测大盘联动与多机选择（`apps/web`）
+1. `apps/web/src/features/nodes/queries.ts` & `apps/web/src/lib/api.ts`：封装 `nodesQuery()` 及配对/确认/SSH 添加/吊销 API（严禁组件内联 `queryFn`）。
+2. 新建 `/system/machines`（并在 `NavRail.tsx` 的 `System` 分组加入 `Machines`）：
+   - 顶部展示 `Pending Confirmation` 横幅（`Confirm — This is my machine` / `Revoke`）；
+   - 机器卡片展示：在线状态与 RTT、连接模式（`Local` / `Link` / `SSH`）、OS/芯片、每核负载、内存、磁盘剩余、电量、24h 资源微图、活跃子进程数、健康告警 `problems` 与可用 Harness 胶囊；
+   - 右上角 **`+ Add Machine`** 右侧 `<Sheet>`：一键生成 `oma link pair ... && oma link up -d` 命令，或添加 SSH 机器。
+3. `/system`（Observability）联动升级：
+   - 顶部新增 **Fleet 集群概览条**（在线机器数、全集群子进程与异常告警，直链 `/system/machines`）；
+   - 统计与 Trace 筛选栏新增 **`Machine` 下拉过滤**，新增 **`By Machine` 成功率/耗时/花费对比表**，并在每条 Run 行与 ERA Span 树抽屉展示执行机器徽标与断链重连区间。
+4. 多机选择器接入：Agent 编辑页增加 `Execution Machine` `Select`；项目表单支持 `Default Machine` + `Remote Local Path`；`/coding` 左侧栏显示机器名徽标并支持按机器新建终端。
+---
+
+## 4. 仓库门禁与避坑清单（执行模型必读！）
+
+1. **`audit:docs` 表数量门禁（`scripts/audit-docs.ts:58-64`）**：
+   - 新增 `machine_node` 和 `machine_pairing_token` 两张表后，`schema.ts` 的 `sqliteTable(` 总数从 `33` 变为 `35`，**必须同步把根 `AGENTS.md` 中的 `33 tables` 改为 `35 tables`**，否则 `bun run audit` 直接失败。
+2. **Drizzle 迁移纪律（`scripts/gen-drizzle.sh`）**：
+   - 严禁手写迁移 SQL 或手改 `meta/*_snapshot.json`；只能在 `apps/backend` 下运行 `bunx drizzle-kit generate --config drizzle.backend.config.ts` 生成三件套。
+3. **跨包导入与后端构建顺序**：
+   - `apps/oh-my-agent` 新增了 `@chengchenccc/api-contract` 依赖后，若更新了 `AGENTS.md` 依赖描述需保持准确；跨包禁止深路径导入；
+   - 改完后端路由后，**必须先执行 `cd apps/backend && bun run build` 更新 `apps/backend/dist/app.d.ts`**，再去跑 `cd apps/web && bun run typecheck` 或 `rebuild-web.sh`！
+4. **前端 UI 与 i18n 门禁（`audit:contracts` + `audit:ui`）**：
+   - `apps/web/src` 业务代码内**零 CJK 中文字符**（全部走 `t("...")`，中文词条写入 `apps/web/src/lib/locales/pages/machines.ts` 并在 `index.ts` 合并，跑 `cd apps/web && bun test src/lib/locales` 确保无同名 key 冲突）；
+   - 使用 `@/components/ui/select`、`<Sheet>`、`useConfirm()`（务必在 JSX 中渲染返回的 `{dialog}`），严禁原生 `<select>` / `window.confirm`；严禁在 `features/*/queries.ts` 之外写内联 `queryFn`。
+5. **`audit:coverage` 路由覆盖率门禁（≥ 85%）**：
+   - `apps/backend/src/features/nodes/http.ts` 必须配齐 `http.test.ts`（使用 `setupTestApp()` 完整实例测试，Elysia 单独 `.use()` 插件 `handle()` 会 404），覆盖配对、兑换、确认、SSH 创建、改名、吊销及 400/401/404/409 错误分支，跑 `cd apps/backend && bun test --coverage src/features/nodes/http.test.ts` 确认 `http.ts` 行覆盖率 ≥ 85%。
+6. **编辑工具防吞行纪律**：
+   - 每次对大文件编辑后立即执行 `git diff <file>` 检查是否有非预期的 `-` 删除行（尤其是相邻的 import、字段列或闭合括号）。
+7. **优雅部署顺序**：
+   - 生产本机配置独立 `/etc/systemd/system/my-agent-team-node.service`（运行 `oma node up`）脱离后端 cgroup；后端走 `bash scripts/deploy-graceful.sh --only backend`，前端走 `bash scripts/rebuild-web.sh`（构建完 `git checkout -- apps/web/tsconfig.json` 清理 `.next-stage` 临时项）。
+
+---
+
+## 5. Phase 1 验收清单（Definition of Done）
+
+1. **全套门禁通过**：
+   - `cd packages/api-contract && bun test`（`node-wire` 编解码与 `SpoolBuffer` 续传单测通过）；
+   - `cd apps/oh-my-agent && bun run build && bun run typecheck && bun test`（`oma node` / `oma link` 参数解析与驻留单测通过）；
+   - `cd apps/backend && bun run build && bun run typecheck && bun test`（含 `features/nodes` 覆盖率 ≥ 85% 与 `RelayAcpTransport` 远程执行单测）；
+   - `cd apps/web && bun run typecheck && bun test`；
+   - 仓库根 `bun run lint && bun run audit && bun run audit:coverage` 全绿。
+2. **真机端到端双验证**：
+   - **本机零杀重启验证**：启动独立 `my-agent-team-node.service`，在 `/coding` 打开终端运行命令，执行 `deploy-graceful.sh --only backend` 重启后端，验证终端 PID 未变、输出连续不断；
+   - **Link 远程节点全链路验证**：启动第二个隔离 `oma node` + `oma link` 实例接入 Hub → 在 `/system/machines` 看到 `Pending` 并点 `Confirm` → 机器变为 `Online` 并展示实时负载与可用 Harness → 将测试 Agent 切到该机器并发起对话成功执行落库 → 在 `/coding` 打开该机器的终端交互并查看远程 Git Diff。

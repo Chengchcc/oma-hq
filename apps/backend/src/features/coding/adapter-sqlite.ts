@@ -31,6 +31,7 @@ export function createSqliteCodingTerminalStore(db: Database): CodingTerminalSto
       workspaceId: r.workspaceId ?? null,
       conversationId: r.conversationId ?? null,
       requirementId: r.requirementId ?? null,
+      nodeId: r.nodeId ?? "local",
       cwd: r.cwd,
       title: r.title,
       kind: (isTerminalKind(r.kind) ? r.kind : "shell") as TerminalKind,
@@ -58,6 +59,7 @@ export function createSqliteCodingTerminalStore(db: Database): CodingTerminalSto
           cwd: entry.cwd,
           title: entry.title,
           kind: entry.kind,
+          nodeId: entry.nodeId ?? "local",
           createdAt: now,
           updatedAt: now,
         };
@@ -74,6 +76,7 @@ export function createSqliteCodingTerminalStore(db: Database): CodingTerminalSto
               cwd: values.cwd,
               title: values.title,
               kind: values.kind,
+              nodeId: values.nodeId,
               updatedAt: now,
             },
           })

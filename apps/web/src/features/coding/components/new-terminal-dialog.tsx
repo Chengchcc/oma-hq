@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { nodesQuery } from "@/features/nodes/queries";
 import type { AgentRow, ProjectRow } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { useSpawnTerminal } from "../hooks";
@@ -72,6 +74,10 @@ export function NewTerminalDialog({
   const [title, setTitle] = useState("");
   const [project, setProject] = useState(NO_PROJECT);
   const [agentId, setAgentId] = useState("");
+  const nodesQ = useQuery(nodesQuery());
+  const nodes = nodesQ.data?.nodes ?? [];
+  const [nodeId, setNodeId] = useState("local");
+  const [remoteCwd, setRemoteCwd] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -80,6 +86,8 @@ export function NewTerminalDialog({
       prefill !== null && prefill.projectId !== undefined ? prefill.projectId : NO_PROJECT,
     );
     setAgentId(prefill?.agentId ?? "");
+    setNodeId("local");
+    setRemoteCwd("");
   }, [open, prefill]);
 
   const members = agents.filter((agent) => agent.archivedAt === null && agent.enabled !== false);
@@ -92,9 +100,14 @@ export function NewTerminalDialog({
   let selected = options.find((agent) => agent.id === agentId);
   if (selected === undefined) selected = options.at(0);
   const projectKnown = projects.some((row) => row.projectId === project);
+  const selectedNode = nodes.find((n) => n.nodeId === nodeId);
+  const isRemote = nodeId !== "local";
+  const remoteOffline = isRemote && selectedNode?.status !== "online";
+  const effectiveRemoteCwd = remoteCwd.trim() || selectedNode?.roots[0] || "";
+  const remoteCwdMissing = isRemote && effectiveRemoteCwd === "";
 
   function create() {
-    if (selected === undefined || spawn.isPending) return;
+    if (selected === undefined || spawn.isPending || remoteOffline || remoteCwdMissing) return;
     const body: {
       agentId: string;
       title: string;
@@ -102,13 +115,20 @@ export function NewTerminalDialog({
       workspaceId?: string;
       conversationId?: string;
       requirementId?: string;
+      nodeId?: string;
+      cwd?: string;
     } = {
       agentId: selected.id,
       title: title.trim() === "" ? "bash" : title.trim(),
     };
-    if (project !== NO_PROJECT) body.projectId = project;
-    if (prefill?.workspaceId && project === prefill.projectId) {
-      body.workspaceId = prefill.workspaceId;
+    if (isRemote) {
+      body.nodeId = nodeId;
+      body.cwd = effectiveRemoteCwd;
+    } else {
+      if (project !== NO_PROJECT) body.projectId = project;
+      if (prefill?.workspaceId && project === prefill.projectId) {
+        body.workspaceId = prefill.workspaceId;
+      }
     }
     if (prefill?.conversationId) body.conversationId = prefill.conversationId;
     if (prefill?.requirementId) body.requirementId = prefill.requirementId;
@@ -149,6 +169,85 @@ export function NewTerminalDialog({
               onChange={(event) => setTitle(event.target.value)}
             />
           </div>
+          {nodes.length > 1 && (
+            <div className="flex flex-col gap-2">
+              <Label
+                htmlFor="new-terminal-machine"
+                className="text-[11px] font-normal text-(--mute)"
+              >
+                {t("Machine")}
+              </Label>
+              <Select
+                items={nodes.map((n) => ({
+                  value: n.nodeId,
+                  label:
+                    n.kind === "local"
+                      ? t("Local Hub")
+                      : `${n.name} (${n.os} · ${n.status === "online" ? t("Online") : t("Offline")})`,
+                }))}
+                value={nodeId}
+                onValueChange={(value) => {
+                  const nextId = value ?? "local";
+                  setNodeId(nextId);
+                  const nextNode = nodes.find((n) => n.nodeId === nextId);
+                  setRemoteCwd(nextNode?.roots[0] ?? "");
+                }}
+              >
+                <SelectTrigger id="new-terminal-machine" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {nodes.map((n) => (
+                    <SelectItem key={n.nodeId} value={n.nodeId}>
+                      {n.kind === "local"
+                        ? t("Local Hub")
+                        : `${n.name} (${n.os} · ${n.status === "online" ? t("Online") : t("Offline")})`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {remoteOffline && (
+                <p className="text-[10px] leading-[1.6] text-(--warn)">
+                  {t("This machine is currently offline. Start oma link up on it first.")}
+                </p>
+              )}
+            </div>
+          )}
+          {isRemote ? (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="new-terminal-cwd" className="text-[11px] font-normal text-(--mute)">
+                {t("Remote directory")}
+              </Label>
+              <Input
+                id="new-terminal-cwd"
+                value={remoteCwd}
+                placeholder={selectedNode?.roots[0] ?? "/path/to/repo"}
+                onChange={(event) => setRemoteCwd(event.target.value)}
+              />
+              {(selectedNode?.roots.length ?? 0) > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedNode?.roots.map((r) => (
+                    <Button
+                      key={r}
+                      type="button"
+                      variant={effectiveRemoteCwd === r ? "secondary" : "outline"}
+                      size="sm"
+                      className="h-6 px-2 font-mono text-[10px]"
+                      onClick={() => setRemoteCwd(r)}
+                    >
+                      {r}
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[10px] leading-[1.6] text-(--warn)">
+                  {t(
+                    "No allowed roots reported by this machine. Pass --root when starting oma link.",
+                  )}
+                </p>
+              )}
+            </div>
+          ) : null}
           <div className="flex flex-col gap-2">
             <Label htmlFor="new-terminal-project" className="text-[11px] font-normal text-(--mute)">
               {t("Project")}
@@ -206,7 +305,12 @@ export function NewTerminalDialog({
           <Button variant="outline" onClick={onClose}>
             {t("Cancel")}
           </Button>
-          <Button disabled={selected === undefined || spawn.isPending} onClick={create}>
+          <Button
+            disabled={
+              selected === undefined || spawn.isPending || remoteOffline || remoteCwdMissing
+            }
+            onClick={create}
+          >
             {t("Create terminal")}
           </Button>
         </DialogFooter>

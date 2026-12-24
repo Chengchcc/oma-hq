@@ -7,6 +7,7 @@ export const codingKeys = {
   workspaces: ["coding", "workspaces"] as const,
   worktreeDiff: (projectId: string, workspaceId: string) =>
     ["coding", "worktree-diff", projectId, workspaceId] as const,
+  terminalDiff: (terminalId: string) => ["coding", "terminal-diff", terminalId] as const,
 };
 
 export const codingTerminalsQuery = () =>
@@ -29,4 +30,10 @@ export const codingWorktreeDiffQuery = (projectId: string, workspaceId: string) 
   queryOptions({
     queryKey: codingKeys.worktreeDiff(projectId, workspaceId),
     queryFn: () => api.projectWorktreeDiff(projectId, workspaceId),
+  });
+
+export const codingTerminalDiffQuery = (terminalId: string) =>
+  queryOptions({
+    queryKey: codingKeys.terminalDiff(terminalId),
+    queryFn: () => api.codingTerminalDiff(terminalId),
   });

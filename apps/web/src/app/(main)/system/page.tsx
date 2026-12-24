@@ -11,6 +11,7 @@ import {
   ChevronRight,
   FlaskConical,
   MessageSquare,
+  Server,
   ShieldCheck,
 } from "lucide-react";
 import Link from "next/link";
@@ -36,6 +37,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useAgentList } from "@/features/agents/hooks";
+import { nodesQuery } from "@/features/nodes/queries";
 import {
   useAgentRuns,
   useCancelAgentRun,
@@ -171,11 +173,13 @@ export default function SystemPage() {
   const [scope, setScope] = useState<TelemetryScope>("production");
   const [agentFilter, setAgentFilter] = useState<string>("__all__");
   const [modelFilter, setModelFilter] = useState<string>("__all__");
+  const [nodeFilter, setNodeFilter] = useState<string>("__all__");
   const [detail, setDetail] = useState<RunFacts | null>(null);
   const [evidenceOverride, setEvidenceOverride] = useState<boolean | null>(null);
 
   const selectedAgent = agentFilter === "__all__" ? undefined : agentFilter;
   const selectedModel = modelFilter === "__all__" ? undefined : modelFilter;
+  const selectedNode = nodeFilter === "__all__" ? undefined : nodeFilter;
 
   const surfacesQuery = useSurfaces();
   const runsQuery = useAgentRuns({
@@ -190,12 +194,18 @@ export default function SystemPage() {
       agentId: selectedAgent,
       modelId: selectedModel,
       scope,
+      nodeId: selectedNode,
     }),
   );
   const digestQuery = useQuery(telemetryDigestQuery({ window: range, scope }));
   const eraStats = useQuery(eraStatsQuery({ window: range, scope }));
   const metrics = useSystemMetrics();
   const { data: agents } = useAgentList();
+  const nodesQ = useQuery(nodesQuery());
+  const nodesList = nodesQ.data?.nodes ?? [];
+  function nodeName(nodeId: string): string {
+    return nodesList.find((n) => n.nodeId === nodeId)?.name ?? nodeId;
+  }
 
   function agentName(agentId: string): string {
     const found = agents?.find((member) => member.id === agentId);
@@ -265,6 +275,13 @@ export default function SystemPage() {
               <ShieldCheck />
               {t("Authority ledger")}
             </Link>
+            <Link
+              href="/system/machines"
+              className={buttonVariants({ size: "sm", variant: "outline" })}
+            >
+              <Server className="size-3.5" />
+              {t("Machines")}
+            </Link>
           </div>
         }
       />
@@ -308,6 +325,16 @@ export default function SystemPage() {
           <StripItem name={t("surfaces live")} tone="mute">
             {liveSurfaces}/{surfaces.length}
           </StripItem>
+          {processMetrics?.fleet && (
+            <StripItem
+              name={t("machines live")}
+              tone={processMetrics.fleet.problems.length > 0 ? "err" : "ok"}
+            >
+              <Link href="/system/machines" className="underline-offset-2 hover:underline">
+                {processMetrics.fleet.onlineNodes}/{processMetrics.fleet.totalNodes}
+              </Link>
+            </StripItem>
+          )}
         </div>
 
         {digestQuery.data && (
@@ -444,6 +471,23 @@ export default function SystemPage() {
                   {knownModels.map((m) => (
                     <SelectItem key={m} value={m}>
                       {m}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            {nodesList.length > 0 && (
+              <Select value={nodeFilter} onValueChange={(v) => setNodeFilter(v ?? "__all__")}>
+                <SelectTrigger size="sm" aria-label={t("Machines")}>
+                  <SelectValue
+                    render={(v) => (v === "__all__" ? t("All machines") : nodeName(v))}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__all__">{t("All machines")}</SelectItem>
+                  {nodesList.map((n) => (
+                    <SelectItem key={n.nodeId} value={n.nodeId}>
+                      {n.name}
                     </SelectItem>
                   ))}
                 </SelectContent>

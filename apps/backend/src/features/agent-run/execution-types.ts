@@ -22,6 +22,8 @@ export interface AgentRunExecutionDeps {
    *  AHP actions (ADR 0040 decision 4). Observation only. */
   readonly onLiveEvent?: (runId: string, event: BackendEvent) => void;
   readonly runPort: AgentRunPort;
+  /** ADR 0088: resolve execution node id for a run (default "local"). */
+  readonly resolveNodeId?: (run: AgentRun) => Promise<string | undefined> | string | undefined;
   readonly contextPort: AgentContextPort;
   /** ADR 0055: the recall computed for this dispatch, published so the
    *  product tool can consult it when the model dispatches with gaps. */

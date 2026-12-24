@@ -70,6 +70,7 @@ export function opsRoutes(svc: RuntimeOpsService, drain: DrainController = NOOP_
           modelId: query.modelId || undefined,
           status: query.status || undefined,
           skill: query.skill || undefined,
+          nodeId: query.nodeId || undefined,
           scope: query.scope ?? "production",
         });
       },
@@ -80,6 +81,7 @@ export function opsRoutes(svc: RuntimeOpsService, drain: DrainController = NOOP_
           modelId: t.Optional(t.String()),
           status: t.Optional(t.String()),
           skill: t.Optional(t.String()),
+          nodeId: t.Optional(t.String()),
           scope: t.Optional(
             t.Union([t.Literal("production"), t.Literal("eval"), t.Literal("all")]),
           ),

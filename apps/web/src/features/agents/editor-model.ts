@@ -12,6 +12,7 @@ export interface AgentFormSource {
   permissionMode: AgentFormValues["permissionMode"];
   maxSteps?: number | null;
   workspacePath?: string | null;
+  defaultNodeId?: string | null;
   description?: string | null;
   role?: string | null;
   skills?: ReadonlyArray<{ id: string; description?: string | null }> | null;
@@ -308,6 +309,7 @@ export function agentFormValuesOf(agent: AgentFormSource | null): AgentFormValue
     permissionMode: "ask",
     maxSteps: "",
     workspacePath: "",
+    defaultNodeId: "",
     enableLark: "off",
     botDisplayName: "",
     role: "front",
@@ -332,6 +334,7 @@ export function agentFormValuesOf(agent: AgentFormSource | null): AgentFormValue
     permissionMode: agent.permissionMode,
     maxSteps: steps,
     workspacePath: agent.workspacePath ?? "",
+    defaultNodeId: agent.defaultNodeId ?? "",
     enableLark: larkEnabled,
     botDisplayName: agent.lark?.botDisplayName ?? "",
     role: agent.role === "worker" ? "worker" : "front",
@@ -384,6 +387,7 @@ export function agentRequestBody(
     role: values.role,
     description: values.description,
     skills: values.skills,
+    defaultNodeId: values.defaultNodeId === "" ? null : values.defaultNodeId,
   };
   // The create route takes no max steps: the field shows once the member exists.
   if (values.maxSteps !== "" && agent !== null) body.maxSteps = Number(values.maxSteps);

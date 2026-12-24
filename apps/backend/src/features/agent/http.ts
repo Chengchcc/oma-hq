@@ -51,6 +51,7 @@ function toAgentResponse(row: AgentRow, status: string) {
     maxSteps: rc.max_steps > 0 ? rc.max_steps : null,
     mcpServers: rc.mcp_servers.map((s) => ({ serverId: s.server_id, enabled: s.enabled })),
     projects: rc.projects,
+    defaultNodeId: rc.default_node_id ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     archivedAt: row.archivedAt,
@@ -190,6 +191,7 @@ export function agentRoutes(
           mcpServers: t.Optional(
             t.Array(t.Object({ serverId: t.String({ minLength: 1 }), enabled: t.Boolean() })),
           ),
+          defaultNodeId: t.Optional(t.Union([t.String(), t.Null()])),
           lark: t.Optional(
             t.Object({
               enabled: t.Boolean(),
@@ -312,6 +314,7 @@ export function agentRoutes(
             t.Array(t.Object({ serverId: t.String({ minLength: 1 }), enabled: t.Boolean() })),
           ),
           projects: t.Optional(t.Array(t.String({ minLength: 1 }))),
+          defaultNodeId: t.Optional(t.Union([t.String(), t.Null()])),
           lark: t.Optional(
             t.Object({
               enabled: t.Optional(t.Boolean()),

@@ -1,0 +1,719 @@
+import { randomUUID } from "node:crypto";
+import * as acp from "@agentclientprotocol/sdk";
+import {
+  NODE_PROTOCOL_VERSION,
+  type NodeManagedProcessInfo,
+  type NodeProblem,
+  type NodeSysMetrics,
+  type NodeWireFrame,
+  parseNodeWireFrame,
+  serializeNodeWireFrame,
+} from "@chengchenccc/message";
+import { AcpClientError, type AcpTransport } from "../agent-run/acp/transport.js";
+import {
+  LOCAL_NODE_ID,
+  type NodeLinkEvent,
+  type NodeLiveSnapshot,
+  type NodeMetricsPoint,
+  type NodeWithLive,
+} from "./domain.js";
+import { collectLocalHostMetrics, type NodeService } from "./service.js";
+
+const METRICS_RING_MAX_POINTS = 24 * 60; // 24h at 1-minute resolution
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const METRICS_INTERVAL_MS = 15_000;
+
+export interface NodeSocketLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+interface ActiveAcpRelay {
+  streamId: string;
+  nodeId: string;
+  pushStdout: (line: string) => void;
+  resolveExit: (code: number | null) => void;
+  closeStdout: () => void;
+  exited: boolean;
+}
+
+export interface RemotePtyCallbacks {
+  onOpened?: (info: { pid: number; seq: number; snapshot?: string }) => void;
+  onData: (data: string, seq?: number) => void;
+  onExit: (code: number | null, signal: string | null) => void;
+}
+
+export interface RemoteGitInspectResult {
+  isGitRepo: boolean;
+  branch?: string;
+  dirtyFiles?: string[];
+  diff?: string;
+  truncated?: boolean;
+  error?: string;
+}
+
+interface LiveNodeConnection {
+  nodeId: string;
+  socket: NodeSocketLike;
+  connectedAt: number;
+  lastPingSeq: number;
+  lastPingSentAt: number | null;
+  rttMs: number | null;
+  heartbeatTimer: ReturnType<typeof setInterval> | null;
+}
+
+export interface NodeGateway {
+  handleSocketOpen(nodeId: string, socket: NodeSocketLike): void;
+  handleSocketMessage(nodeId: string, raw: string): void;
+  handleSocketClose(nodeId: string, socket: NodeSocketLike, reason?: string): void;
+  disconnectNode(nodeId: string, reason?: string, code?: number): void;
+  isNodeOnline(nodeId: string): boolean;
+  getNodeLive(nodeId: string): NodeLiveSnapshot;
+  listNodesWithLive(): NodeWithLive[];
+  getMetricsHistory(nodeId: string): NodeMetricsPoint[];
+  getFleetMetrics(): {
+    onlineNodes: number;
+    totalNodes: number;
+    totalCpuCores: number;
+    totalMemMb: number;
+    usedMemMb: number;
+    activeAcp: number;
+    activePty: number;
+    problems: Array<NodeProblem & { nodeId: string; nodeName: string }>;
+    managedProcesses: Array<NodeManagedProcessInfo & { nodeId: string; nodeName: string }>;
+    nodes: Array<{
+      nodeId: string;
+      name: string;
+      kind: "local" | "remote";
+      os: string;
+      status: "online" | "offline";
+      rttMs: number | null;
+      metrics: NodeSysMetrics | null;
+    }>;
+  };
+  onLinkEvent(listener: (ev: NodeLinkEvent) => void): () => void;
+  spawnAcp(
+    nodeId: string,
+    opts: {
+      harnessKey: string;
+      argv: readonly string[];
+      cwd: string;
+      env?: Readonly<Record<string, string | undefined>>;
+      label?: string;
+    },
+  ): AcpTransport;
+  openRemotePty(
+    nodeId: string,
+    opts: {
+      sessionId: string;
+      cwd: string;
+      cols: number;
+      rows: number;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      title?: string;
+    },
+    callbacks: RemotePtyCallbacks,
+  ): void;
+  writeRemotePty(nodeId: string, sessionId: string, data: string): void;
+  resizeRemotePty(nodeId: string, sessionId: string, cols: number, rows: number): void;
+  killRemotePty(nodeId: string, sessionId: string): void;
+  inspectRemoteGit(
+    nodeId: string,
+    cwd: string,
+    timeoutMs?: number,
+  ): Promise<RemoteGitInspectResult>;
+  dispose(): void;
+}
+
+export function createNodeGateway(service: NodeService): NodeGateway {
+  const connections = new Map<string, LiveNodeConnection>();
+  const latestMetrics = new Map<string, NodeSysMetrics>();
+  const metricsHistory = new Map<string, NodeMetricsPoint[]>();
+  const acpRelays = new Map<string, ActiveAcpRelay>();
+  const ptyCallbacks = new Map<string, RemotePtyCallbacks>();
+  const linkListeners = new Set<(ev: NodeLinkEvent) => void>();
+  const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const RECONNECT_GRACE_MS = 90_000;
+  const pendingGitInspects = new Map<
+    string,
+    {
+      nodeId: string;
+      resolve: (res: RemoteGitInspectResult) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  function emitLink(ev: NodeLinkEvent): void {
+    for (const fn of linkListeners) {
+      try {
+        fn(ev);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
+  function recordMetrics(nodeId: string, metrics: NodeSysMetrics): void {
+    latestMetrics.set(nodeId, metrics);
+    const history = metricsHistory.get(nodeId) ?? [];
+    const last = history[history.length - 1];
+    // Downsample to 1 point per minute in the 24h ring buffer.
+    if (!last || metrics.ts - last.ts >= 55_000) {
+      history.push({
+        ts: metrics.ts,
+        cpuPct: metrics.cpuPct,
+        memPct: metrics.memPct,
+        memUsedMb: metrics.memUsedMb,
+        memTotalMb: metrics.memTotalMb,
+        diskFreeGb: metrics.diskFreeGb,
+        diskPct: metrics.diskPct,
+        activeAcp: metrics.activeAcp,
+        activePty: metrics.activePty,
+      });
+      if (history.length > METRICS_RING_MAX_POINTS) {
+        history.splice(0, history.length - METRICS_RING_MAX_POINTS);
+      }
+      metricsHistory.set(nodeId, history);
+    }
+  }
+
+  function sendFrame(nodeId: string, frame: NodeWireFrame): boolean {
+    const conn = connections.get(nodeId);
+    if (!conn) return false;
+    try {
+      conn.socket.send(serializeNodeWireFrame(frame));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function handleSocketOpen(nodeId: string, socket: NodeSocketLike): void {
+    const pendingGrace = graceTimers.get(nodeId);
+    if (pendingGrace) {
+      clearTimeout(pendingGrace);
+      graceTimers.delete(nodeId);
+    }
+    const prev = connections.get(nodeId);
+    if (prev && prev.socket !== socket) {
+      clearInterval(prev.heartbeatTimer ?? undefined);
+      try {
+        prev.socket.close(4000, "replaced by newer connection");
+      } catch {
+        // ignore
+      }
+    }
+
+    const conn: LiveNodeConnection = {
+      nodeId,
+      socket,
+      connectedAt: Date.now(),
+      lastPingSeq: 0,
+      lastPingSentAt: null,
+      rttMs: null,
+      heartbeatTimer: null,
+    };
+    conn.heartbeatTimer = setInterval(() => {
+      conn.lastPingSeq += 1;
+      conn.lastPingSentAt = Date.now();
+      sendFrame(nodeId, { type: "node.ping", seq: conn.lastPingSeq, ts: conn.lastPingSentAt });
+    }, HEARTBEAT_INTERVAL_MS);
+    conn.heartbeatTimer.unref?.();
+
+    connections.set(nodeId, conn);
+    emitLink({ nodeId, kind: "resumed", ts: Date.now() });
+  }
+
+  function handleSocketMessage(nodeId: string, raw: string): void {
+    const frame = parseNodeWireFrame(raw);
+    if (!frame) return;
+    const conn = connections.get(nodeId);
+
+    switch (frame.type) {
+      case "node.hello": {
+        if (frame.protocolVersion !== NODE_PROTOCOL_VERSION) {
+          sendFrame(nodeId, {
+            type: "node.hello_ack",
+            accepted: false,
+            protocolVersion: NODE_PROTOCOL_VERSION,
+            reason: `Incompatible protocolVersion ${frame.protocolVersion} (hub expects ${NODE_PROTOCOL_VERSION})`,
+            heartbeatMs: HEARTBEAT_INTERVAL_MS,
+            metricsMs: METRICS_INTERVAL_MS,
+          });
+          disconnectNode(nodeId, "protocol mismatch");
+          return;
+        }
+        service.markOnline(nodeId, {
+          name: frame.name,
+          hostname: frame.hostname,
+          os: frame.os,
+          arch: frame.arch,
+          version: frame.version,
+          capabilities: frame.capabilities,
+          harnesses: frame.harnesses,
+          roots: frame.roots,
+          maxConcurrentRuns: frame.maxConcurrentRuns,
+        });
+        sendFrame(nodeId, {
+          type: "node.hello_ack",
+          accepted: true,
+          protocolVersion: NODE_PROTOCOL_VERSION,
+          heartbeatMs: HEARTBEAT_INTERVAL_MS,
+          metricsMs: METRICS_INTERVAL_MS,
+        });
+        return;
+      }
+      case "node.pong": {
+        if (conn && conn.lastPingSentAt !== null && frame.seq === conn.lastPingSeq) {
+          conn.rttMs = Math.max(0, Date.now() - conn.lastPingSentAt);
+        }
+        service.touchLastSeen(nodeId);
+        return;
+      }
+      case "node.metrics": {
+        recordMetrics(nodeId, frame.metrics);
+        service.touchLastSeen(nodeId);
+        return;
+      }
+      case "acp.stdout": {
+        const relay = acpRelays.get(frame.streamId);
+        if (relay && !relay.exited) {
+          relay.pushStdout(frame.line);
+        }
+        return;
+      }
+      case "acp.exit": {
+        const relay = acpRelays.get(frame.streamId);
+        if (relay && !relay.exited) {
+          relay.exited = true;
+          acpRelays.delete(frame.streamId);
+          relay.closeStdout();
+          relay.resolveExit(frame.code);
+        }
+        return;
+      }
+      case "pty.opened": {
+        ptyCallbacks.get(frame.sessionId)?.onOpened?.({
+          pid: frame.pid,
+          seq: frame.seq,
+          snapshot: frame.snapshot,
+        });
+        return;
+      }
+      case "pty.data": {
+        ptyCallbacks.get(frame.sessionId)?.onData(frame.data, frame.seq);
+        return;
+      }
+      case "pty.exit": {
+        const cb = ptyCallbacks.get(frame.sessionId);
+        ptyCallbacks.delete(frame.sessionId);
+        cb?.onExit(frame.code, frame.signal ?? null);
+        return;
+      }
+      case "git.inspect_res": {
+        const pending = pendingGitInspects.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingGitInspects.delete(frame.reqId);
+          pending.resolve({
+            isGitRepo: frame.isGitRepo,
+            branch: frame.branch,
+            dirtyFiles: frame.dirtyFiles,
+            diff: frame.diff,
+            truncated: frame.truncated,
+            error: frame.error,
+          });
+        }
+        return;
+      }
+      case "node.error": {
+        if (frame.sessionId) {
+          ptyCallbacks.get(frame.sessionId)?.onData(`\r\n[node error] ${frame.message}\r\n`, 0);
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  function terminateRelaysForNode(nodeId: string): void {
+    for (const [streamId, relay] of [...acpRelays.entries()]) {
+      if (relay.nodeId !== nodeId) continue;
+      relay.exited = true;
+      acpRelays.delete(streamId);
+      relay.closeStdout();
+      relay.resolveExit(null);
+    }
+    for (const [reqId, pending] of [...pendingGitInspects.entries()]) {
+      if (pending.nodeId !== nodeId) continue;
+      clearTimeout(pending.timer);
+      pendingGitInspects.delete(reqId);
+      pending.reject(new Error(`Target node "${nodeId}" disconnected`));
+    }
+  }
+
+  function handleSocketClose(
+    nodeId: string,
+    socket: NodeSocketLike,
+    reason?: string,
+    terminateImmediately = false,
+  ): void {
+    const conn = connections.get(nodeId);
+    if (!conn || conn.socket !== socket) return;
+    if (conn.heartbeatTimer) {
+      clearInterval(conn.heartbeatTimer);
+      conn.heartbeatTimer = null;
+    }
+    connections.delete(nodeId);
+    service.markOffline(nodeId);
+    emitLink({ nodeId, kind: "interrupted", ts: Date.now(), reason });
+
+    if (terminateImmediately) {
+      const existingGrace = graceTimers.get(nodeId);
+      if (existingGrace) {
+        clearTimeout(existingGrace);
+        graceTimers.delete(nodeId);
+      }
+      terminateRelaysForNode(nodeId);
+      return;
+    }
+
+    // Transient Wi-Fi/NAT drop: hold active ACP relays for RECONNECT_GRACE_MS
+    // so short reconnects resume instead of failing in-flight turns immediately.
+    const hasRelays = [...acpRelays.values()].some((r) => r.nodeId === nodeId);
+    if (hasRelays && !graceTimers.has(nodeId)) {
+      const timer = setTimeout(() => {
+        graceTimers.delete(nodeId);
+        if (!connections.has(nodeId)) {
+          terminateRelaysForNode(nodeId);
+        }
+      }, RECONNECT_GRACE_MS);
+      timer.unref?.();
+      graceTimers.set(nodeId, timer);
+    }
+  }
+
+  function disconnectNode(nodeId: string, reason = "revoked", code = 4001): void {
+    const conn = connections.get(nodeId);
+    if (!conn) return;
+    handleSocketClose(nodeId, conn.socket, reason, true);
+    try {
+      conn.socket.close(code, reason);
+    } catch {
+      // ignore
+    }
+  }
+
+  function isNodeOnline(nodeId: string): boolean {
+    if (nodeId === LOCAL_NODE_ID) return true;
+    return connections.has(nodeId);
+  }
+
+  function countActiveForNode(nodeId: string): { acp: number; pty: number } {
+    let acpCount = 0;
+    for (const r of acpRelays.values()) {
+      if (r.nodeId === nodeId) acpCount += 1;
+    }
+    const latest = latestMetrics.get(nodeId);
+    return {
+      acp: Math.max(acpCount, latest?.activeAcp ?? 0),
+      pty: latest?.activePty ?? 0,
+    };
+  }
+
+  function getNodeLive(nodeId: string): NodeLiveSnapshot {
+    if (nodeId === LOCAL_NODE_ID) {
+      const m = latestMetrics.get(LOCAL_NODE_ID) ?? collectLocalHostMetrics(0, 0);
+      return {
+        connected: true,
+        rttMs: 0,
+        activeAcp: m.activeAcp,
+        activePty: m.activePty,
+        metrics: m,
+        problems: m.problems,
+      };
+    }
+    const conn = connections.get(nodeId);
+    const metrics = latestMetrics.get(nodeId) ?? null;
+    const counts = countActiveForNode(nodeId);
+    return {
+      connected: Boolean(conn),
+      rttMs: conn?.rttMs ?? null,
+      activeAcp: counts.acp,
+      activePty: counts.pty,
+      metrics,
+      problems: metrics?.problems ?? [],
+    };
+  }
+
+  function listNodesWithLive(): NodeWithLive[] {
+    const records = service.listNodes();
+    return records.map((rec) => {
+      const live = getNodeLive(rec.nodeId);
+      return {
+        ...rec,
+        status: live.connected ? "online" : "offline",
+        live,
+      };
+    });
+  }
+
+  function getMetricsHistory(nodeId: string): NodeMetricsPoint[] {
+    return metricsHistory.get(nodeId) ?? [];
+  }
+
+  function getFleetMetrics() {
+    const list = listNodesWithLive();
+    let onlineNodes = 0;
+    let totalCpuCores = 0;
+    let totalMemMb = 0;
+    let usedMemMb = 0;
+    let activeAcp = 0;
+    let activePty = 0;
+    const problems: Array<NodeProblem & { nodeId: string; nodeName: string }> = [];
+    const managedProcesses: Array<NodeManagedProcessInfo & { nodeId: string; nodeName: string }> =
+      [];
+
+    for (const n of list) {
+      if (n.status === "online") onlineNodes += 1;
+      const m = n.live.metrics;
+      if (m) {
+        totalCpuCores += m.cpuCount;
+        totalMemMb += m.memTotalMb;
+        usedMemMb += m.memUsedMb;
+        activeAcp += n.live.activeAcp;
+        activePty += n.live.activePty;
+        for (const p of m.problems) {
+          problems.push({ ...p, nodeId: n.nodeId, nodeName: n.name });
+        }
+        for (const proc of m.managedProcesses) {
+          managedProcesses.push({ ...proc, nodeId: n.nodeId, nodeName: n.name });
+        }
+      }
+    }
+
+    return {
+      onlineNodes,
+      totalNodes: list.length,
+      totalCpuCores,
+      totalMemMb,
+      usedMemMb,
+      activeAcp,
+      activePty,
+      problems,
+      managedProcesses,
+      nodes: list.map((n) => ({
+        nodeId: n.nodeId,
+        name: n.name,
+        kind: n.kind,
+        os: n.os,
+        status: n.status,
+        rttMs: n.live.rttMs,
+        metrics: n.live.metrics,
+      })),
+    };
+  }
+
+  function spawnAcp(
+    nodeId: string,
+    opts: {
+      harnessKey: string;
+      argv: readonly string[];
+      cwd: string;
+      env?: Readonly<Record<string, string | undefined>>;
+      label?: string;
+    },
+  ): AcpTransport {
+    if (!connections.has(nodeId)) {
+      throw new AcpClientError("node_offline", `Target execution node "${nodeId}" is offline`);
+    }
+
+    const streamId = `acp_${randomUUID().slice(0, 12)}`;
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const exitDeferred = Promise.withResolvers<number | null>();
+
+    let stdoutController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const readable = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stdoutController = controller;
+      },
+      cancel() {
+        sendFrame(nodeId, { type: "acp.kill", streamId, signal: "SIGTERM" });
+      },
+    });
+
+    let stdinBuf = "";
+    const writable = new WritableStream<Uint8Array>({
+      write(chunk) {
+        stdinBuf += decoder.decode(chunk, { stream: true });
+        let nl = stdinBuf.indexOf("\n");
+        while (nl >= 0) {
+          const line = stdinBuf.slice(0, nl);
+          stdinBuf = stdinBuf.slice(nl + 1);
+          if (line.length > 0) {
+            sendFrame(nodeId, { type: "acp.stdin", streamId, line });
+          }
+          nl = stdinBuf.indexOf("\n");
+        }
+      },
+      close() {
+        const tail = (stdinBuf + decoder.decode()).trim();
+        if (tail.length > 0) {
+          sendFrame(nodeId, { type: "acp.stdin", streamId, line: tail });
+        }
+      },
+    });
+
+    const relay: ActiveAcpRelay = {
+      streamId,
+      nodeId,
+      exited: false,
+      pushStdout(line: string) {
+        try {
+          stdoutController?.enqueue(encoder.encode(`${line}\n`));
+        } catch {
+          // stream already closed
+        }
+      },
+      closeStdout() {
+        try {
+          stdoutController?.close();
+        } catch {
+          // already closed
+        }
+      },
+      resolveExit(code: number | null) {
+        exitDeferred.resolve(code);
+      },
+    };
+    acpRelays.set(streamId, relay);
+
+    const cleanEnv: Record<string, string> = {};
+    if (opts.env) {
+      for (const [k, v] of Object.entries(opts.env)) {
+        if (v !== undefined) cleanEnv[k] = v;
+      }
+    }
+
+    const ok = sendFrame(nodeId, {
+      type: "acp.spawn",
+      streamId,
+      harnessKey: opts.harnessKey,
+      argv: [...opts.argv],
+      cwd: opts.cwd,
+      ...(Object.keys(cleanEnv).length > 0 ? { env: cleanEnv } : {}),
+      ...(opts.label ? { label: opts.label } : {}),
+    });
+
+    if (!ok) {
+      acpRelays.delete(streamId);
+      relay.closeStdout();
+      throw new AcpClientError("node_offline", `Failed to send acp.spawn to node "${nodeId}"`);
+    }
+
+    const stream = acp.ndJsonStream(writable, readable);
+    return {
+      stream,
+      exit: exitDeferred.promise,
+      kill() {
+        sendFrame(nodeId, { type: "acp.kill", streamId, signal: "SIGTERM" });
+      },
+      forceKill() {
+        sendFrame(nodeId, { type: "acp.kill", streamId, signal: "SIGKILL" });
+      },
+    };
+  }
+
+  function openRemotePty(
+    nodeId: string,
+    opts: {
+      sessionId: string;
+      cwd: string;
+      cols: number;
+      rows: number;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      title?: string;
+    },
+    callbacks: RemotePtyCallbacks,
+  ): void {
+    if (!connections.has(nodeId)) {
+      throw new Error(`Target node "${nodeId}" is offline`);
+    }
+    ptyCallbacks.set(opts.sessionId, callbacks);
+    sendFrame(nodeId, { type: "pty.open", ...opts });
+  }
+
+  function writeRemotePty(nodeId: string, sessionId: string, data: string): void {
+    sendFrame(nodeId, { type: "pty.data", sessionId, data });
+  }
+
+  function resizeRemotePty(nodeId: string, sessionId: string, cols: number, rows: number): void {
+    sendFrame(nodeId, { type: "pty.resize", sessionId, cols, rows });
+  }
+
+  function killRemotePty(nodeId: string, sessionId: string): void {
+    ptyCallbacks.delete(sessionId);
+    sendFrame(nodeId, { type: "pty.kill", sessionId });
+  }
+
+  function inspectRemoteGit(
+    nodeId: string,
+    cwd: string,
+    timeoutMs = 10_000,
+  ): Promise<RemoteGitInspectResult> {
+    if (!connections.has(nodeId)) {
+      return Promise.reject(new Error(`Target node "${nodeId}" is offline`));
+    }
+    const reqId = `git_${randomUUID().slice(0, 12)}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingGitInspects.delete(reqId);
+        reject(new Error(`Remote git inspect timed out on node "${nodeId}"`));
+      }, timeoutMs);
+      timer.unref?.();
+      pendingGitInspects.set(reqId, { nodeId, resolve, reject, timer });
+      const ok = sendFrame(nodeId, { type: "git.inspect", reqId, cwd });
+      if (!ok) {
+        clearTimeout(timer);
+        pendingGitInspects.delete(reqId);
+        reject(new Error(`Failed to send git.inspect to node "${nodeId}"`));
+      }
+    });
+  }
+
+  function dispose(): void {
+    for (const [nodeId] of [...connections.entries()]) {
+      disconnectNode(nodeId, "hub shutting down");
+    }
+  }
+
+  return {
+    handleSocketOpen,
+    handleSocketMessage,
+    handleSocketClose,
+    disconnectNode,
+    isNodeOnline,
+    getNodeLive,
+    listNodesWithLive,
+    getMetricsHistory,
+    getFleetMetrics,
+    onLinkEvent(listener) {
+      linkListeners.add(listener);
+      return () => linkListeners.delete(listener);
+    },
+    spawnAcp,
+    openRemotePty,
+    writeRemotePty,
+    resizeRemotePty,
+    killRemotePty,
+    inspectRemoteGit,
+    dispose,
+  };
+}

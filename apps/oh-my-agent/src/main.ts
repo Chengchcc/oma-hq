@@ -36,6 +36,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     });
   }
 
+  // `oma node` & `oma link`: harness-agnostic node daemon / Hub link (no model runtime).
+  if (args.nodeArgv) {
+    const { runNodeCommand } = await import("./node/cli.js");
+    return runNodeCommand(args.nodeArgv);
+  }
+  if (args.linkArgv) {
+    const { runLinkCommand } = await import("./node/cli.js");
+    return runLinkCommand(args.linkArgv);
+  }
+
   // Same for `oma update`: no prompt, no session, and it must work over a pipe.
   if (args.update) {
     const { runUpdateCommand } = await import("./cli/update-command.js");

@@ -413,6 +413,11 @@ export function CodingRail({
                               {termDot.mark}
                             </span>
                             <span className="truncate">{term.title}</span>
+                            {term.nodeId && term.nodeId !== "local" && (
+                              <span className="shrink-0 rounded bg-(--primary)/15 px-1 py-0.2 font-mono text-[9px] text-(--primary)">
+                                {term.nodeName ?? term.nodeId}
+                              </span>
+                            )}
                             <span className="ml-auto shrink-0 font-mono text-[10px] text-(--faint)">
                               {term.kind === "shell" ? t("shell") : term.kind}
                             </span>

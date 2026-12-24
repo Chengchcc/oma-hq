@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { type UseFormReturn, useWatch } from "react-hook-form";
 import { AgentFormLarkSection } from "@/components/AgentFormLarkSection";
@@ -23,6 +24,7 @@ import {
 } from "@/components/ui/select";
 import { useMcpCatalog } from "@/features/mcp/hooks";
 import { useHarnessList } from "@/features/models/hooks";
+import { nodesQuery } from "@/features/nodes/queries";
 import { useSkillPackList } from "@/features/skill-packs/hooks";
 import type { AgentRow } from "@/lib/api";
 import { fieldClass, overlineClass } from "@/lib/form-styles";
@@ -154,6 +156,15 @@ export function AgentForm({ form, agent, id, onSubmit, children }: AgentFormProp
   const harnesses = harnessData?.harnesses ?? [];
   const { data: mcpCatalog } = useMcpCatalog();
   const { data: availablePacks } = useSkillPackList();
+  const { data: nodesData } = useQuery(nodesQuery());
+  const nodeOptions: Option[] = [{ value: "", label: t("Local Hub (default)") }];
+  for (const n of nodesData?.nodes ?? []) {
+    if (n.nodeId === "local") continue;
+    nodeOptions.push({
+      value: n.nodeId,
+      label: `${n.name} (${n.status})`,
+    });
+  }
   const role = useWatch({ control: form.control, name: "role" });
   const harness = useWatch({ control: form.control, name: "harness" });
   const mcpServerIds = useWatch({ control: form.control, name: "mcpServerIds" });
@@ -235,6 +246,13 @@ export function AgentForm({ form, agent, id, onSubmit, children }: AgentFormProp
               name="permissionMode"
               label={t("Permission mode")}
               options={PERMISSION_OPTIONS}
+            />
+            <SelectField
+              form={form}
+              name="defaultNodeId"
+              label={t("Execution machine")}
+              options={nodeOptions}
+              hint={t("Choose which machine runs this member's tasks.")}
             />
             {agent !== null && (
               <TextField

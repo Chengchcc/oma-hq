@@ -32,6 +32,8 @@ export interface BackendRunInput<K extends string = string> {
   readonly input: BackendInputMessage;
   readonly run: AgentRunSnapshot<K>;
   readonly workspace: WorkspaceBinding;
+  /** ADR 0088: target execution node id (omitted or "local" = local hub host). */
+  readonly nodeId?: string;
   /** Per-run product-tools bearer. Backends deliver it to their child
    *  (spawn env). Absent = no product tools for this run. */
   readonly productToolsToken?: string;

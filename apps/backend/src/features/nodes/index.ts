@@ -1,0 +1,19 @@
+export {
+  type CreatePairingTokenResult,
+  LOCAL_NODE_ID,
+  type NodeLinkEvent,
+  type NodeLiveSnapshot,
+  type NodeMetricsPoint,
+  type NodeRecord,
+  type NodeWithLive,
+  type PairNodeInput,
+  type PairNodeResult,
+} from "./domain.js";
+export {
+  createNodeGateway,
+  type NodeGateway,
+  type NodeSocketLike,
+  type RemotePtyCallbacks,
+} from "./gateway.js";
+export { type NodeRoutesOptions, nodeRoutes } from "./http.js";
+export { collectLocalHostMetrics, createNodeService, type NodeService } from "./service.js";

@@ -8,6 +8,7 @@ import {
 } from "@/lib/api";
 import {
   codingKeys,
+  codingTerminalDiffQuery,
   codingTerminalsQuery,
   codingWorkspacesQuery,
   codingWorktreeDiffQuery,
@@ -39,6 +40,13 @@ export function useCodingWorktreeDiff(
   return useQuery({
     ...codingWorktreeDiffQuery(projectId ?? "", workspaceId ?? ""),
     enabled: enabled && projectId !== null && workspaceId !== null,
+  });
+}
+
+export function useCodingTerminalDiff(terminalId: string | null, enabled: boolean) {
+  return useQuery({
+    ...codingTerminalDiffQuery(terminalId ?? ""),
+    enabled: enabled && terminalId !== null,
   });
 }
 

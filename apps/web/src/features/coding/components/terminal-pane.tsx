@@ -3,10 +3,17 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { RotateCwIcon, SparklesIcon, XIcon } from "lucide-react";
+import { FileDiffIcon, MonitorIcon, RotateCwIcon, SparklesIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { EntityLink } from "@/components/ui/entity-link";
 import {
   Select,
@@ -17,7 +24,7 @@ import {
 } from "@/components/ui/select";
 import { api, type CodingHarness, type CodingTerminalRow } from "@/lib/api";
 import { t } from "@/lib/i18n";
-import { useLaunchHarness, useRespawnTerminal } from "../hooks";
+import { useCodingTerminalDiff, useLaunchHarness, useRespawnTerminal } from "../hooks";
 import { CODING_HARNESS_OPTIONS } from "../locate";
 
 type PaneConnection = "connecting" | "live" | "dropped";
@@ -73,6 +80,10 @@ export function TerminalPane({
   const [selectedHarness, setSelectedHarness] = useState<CodingHarness>(defaultHarness);
   const launchHarness = useLaunchHarness();
   const respawnTerminal = useRespawnTerminal();
+  const [diffOpen, setDiffOpen] = useState(false);
+  const diffQ = useCodingTerminalDiff(terminal.terminalId, diffOpen);
+  const isRemote = Boolean(terminal.nodeId && terminal.nodeId !== "local");
+  const nodeLabel = terminal.nodeName ?? terminal.nodeId;
 
   useEffect(() => {
     setSelectedHarness(defaultHarness);
@@ -206,6 +217,12 @@ export function TerminalPane({
         <span className="font-mono text-(--body)">
           {terminal.title} · {terminal.cwd.split("/").pop()}
         </span>
+        {isRemote && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-(--primary)/40 bg-(--primary)/10 px-2 py-0.5 font-mono text-[10px] font-medium text-(--primary)">
+            <MonitorIcon className="size-3" />
+            {nodeLabel}
+          </span>
+        )}
         <span className={status.cls}>{status.text}</span>
         {activeRunCount > 0 && (
           <span
@@ -273,6 +290,16 @@ export function TerminalPane({
             variant="ghost"
             size="sm"
             className="h-7 px-2 text-xs"
+            title={t("Inspect git status and diff in this terminal directory")}
+            onClick={() => setDiffOpen(true)}
+          >
+            <FileDiffIcon className="size-3.5" />
+            <span className="ml-1">{t("Diff")}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
             disabled={respawnTerminal.isPending}
             title={t("Restart the process in this pane")}
             onClick={() =>
@@ -298,6 +325,65 @@ export function TerminalPane({
         </div>
       </div>
       <div ref={holder} className="min-h-0 flex-1 p-2" />
+      <Dialog open={diffOpen} onOpenChange={setDiffOpen}>
+        <DialogContent className="sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileDiffIcon className="size-4" />
+              <span>{t("Terminal Git diff")}</span>
+              {isRemote && (
+                <span className="rounded-full border border-(--hairline) px-2 py-0.5 font-mono text-[11px] font-normal text-(--mute)">
+                  {nodeLabel}
+                </span>
+              )}
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs break-all">
+              {terminal.cwd}
+              {diffQ.data?.branch ? ` · ${diffQ.data.branch}` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[65vh] space-y-3 overflow-y-auto">
+            {diffQ.isLoading ? (
+              <p className="text-xs text-(--mute)">{t("Inspecting git repository…")}</p>
+            ) : diffQ.isError ? (
+              <p className="text-xs text-(--warn)">
+                {diffQ.error instanceof Error ? diffQ.error.message : String(diffQ.error)}
+              </p>
+            ) : diffQ.data?.error ? (
+              <p className="text-xs text-(--warn)">{diffQ.data.error}</p>
+            ) : !diffQ.data?.isGitRepo ? (
+              <p className="text-xs text-(--mute)">
+                {t("This terminal directory is not a git repository.")}
+              </p>
+            ) : (
+              <>
+                {(diffQ.data.dirtyFiles?.length ?? 0) > 0 && (
+                  <div className="rounded-md border border-(--hairline) bg-(--panel) p-2.5">
+                    <div className="mb-1 text-[11px] font-medium text-(--mute)">
+                      {t("Modified files ({count})", { count: diffQ.data.dirtyFiles?.length ?? 0 })}
+                    </div>
+                    <pre className="whitespace-pre-wrap font-mono text-[11px] text-(--body)">
+                      {diffQ.data.dirtyFiles?.join("\n")}
+                    </pre>
+                  </div>
+                )}
+                {diffQ.data.diff ? (
+                  <pre className="overflow-x-auto rounded-md border border-(--hairline) bg-[#0d1117] p-3 font-mono text-[11px] leading-relaxed text-(--body)">
+                    {diffQ.data.diff}
+                  </pre>
+                ) : (
+                  <p className="text-xs text-(--mute)">{t("Working tree is clean.")}</p>
+                )}
+                {diffQ.data.truncated && (
+                  <p className="text-[11px] text-(--warn)">
+                    {t("Diff output truncated at 100 KB.")}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

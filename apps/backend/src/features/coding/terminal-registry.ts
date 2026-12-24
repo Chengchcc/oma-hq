@@ -46,6 +46,8 @@ export interface TerminalInfo {
   readonly workspaceId: string | null;
   readonly conversationId: string | null;
   readonly requirementId: string | null;
+  /** Execution machine id ("local" = Hub host, otherwise paired remote nodeId). */
+  readonly nodeId: string;
   readonly cwd: string;
   /** Display hint — set at spawn, renamed by launch-oma. */
   title: string;
@@ -64,6 +66,7 @@ export interface PersistedTerminal {
   workspaceId?: string | null;
   conversationId?: string | null;
   requirementId?: string | null;
+  nodeId?: string;
   cwd: string;
   title: string;
   kind: TerminalKind;
@@ -73,6 +76,7 @@ interface Slot {
   info: TerminalInfo;
   spec: TerminalCommand;
   pty: IPty | null;
+  generation: number;
   buffer: string;
   /** Timestamp (epoch ms) of the last byte emitted by this PTY, for semantic state inference. */
   lastOutputAt: number | null;
@@ -90,6 +94,7 @@ export interface SpawnInput {
   workspaceId?: string | null;
   conversationId?: string | null;
   requirementId?: string | null;
+  nodeId?: string;
   cwd: string;
   title?: string;
   kind?: TerminalKind;
@@ -98,6 +103,29 @@ export interface SpawnInput {
   rows?: number;
   /** Explicit id (boot restore keeps terminalIds stable across restarts). */
   terminalId?: string;
+}
+
+export interface RemotePtyBridge {
+  open(
+    nodeId: string,
+    opts: {
+      sessionId: string;
+      cwd: string;
+      cols: number;
+      rows: number;
+      command?: string;
+      args?: string[];
+      title?: string;
+    },
+    callbacks: {
+      onOpened?: (info: { pid: number; seq: number; snapshot?: string }) => void;
+      onData: (data: string, seq?: number) => void;
+      onExit: (code: number | null, signal: string | null) => void;
+    },
+  ): void;
+  write(nodeId: string, sessionId: string, data: string): void;
+  resize(nodeId: string, sessionId: string, cols: number, rows: number): void;
+  kill(nodeId: string, sessionId: string): void;
 }
 
 export interface TerminalRegistry {
@@ -164,6 +192,7 @@ export function createTerminalRegistry(
     /** Called after every membership/kind mutation (spawn, close, setKind).
      *  Best-effort: a throw must never take the terminal path down. */
     persist?: (snapshot: PersistedTerminal[]) => void;
+    remotePty?: RemotePtyBridge;
   } = {},
 ): TerminalRegistry {
   const idGen =
@@ -179,6 +208,7 @@ export function createTerminalRegistry(
       workspaceId: s.info.workspaceId,
       conversationId: s.info.conversationId,
       requirementId: s.info.requirementId,
+      nodeId: s.info.nodeId,
       cwd: s.info.cwd,
       title: s.info.title,
       kind: s.info.kind,
@@ -204,6 +234,48 @@ export function createTerminalRegistry(
     slot.cols = cols;
     slot.rows = rows;
     slot.lastOutputAt = null;
+    slot.generation += 1;
+    const gen = slot.generation;
+    slot.info.status = "running";
+    slot.info.exitCode = null;
+    slot.info.startedAt = Date.now();
+
+    if (slot.info.nodeId !== "local") {
+      if (!deps.remotePty) {
+        throw new Error(`Remote PTY bridge is not configured for node "${slot.info.nodeId}"`);
+      }
+      slot.pty = null;
+      deps.remotePty.open(
+        slot.info.nodeId,
+        {
+          sessionId: slot.info.terminalId,
+          cwd: slot.info.cwd,
+          cols,
+          rows,
+          ...(slot.spec.executable ? { command: slot.spec.executable } : {}),
+          ...(slot.spec.args.length > 0 ? { args: [...slot.spec.args] } : {}),
+          title: slot.info.title,
+        },
+        {
+          onOpened(opened) {
+            if (slot.generation !== gen) return;
+            if (opened.snapshot && slot.buffer.length === 0) emit(slot, opened.snapshot);
+          },
+          onData(d) {
+            if (slot.generation !== gen) return;
+            emit(slot, d);
+          },
+          onExit(code) {
+            if (slot.generation !== gen) return;
+            slot.info.status = "exited";
+            slot.info.exitCode = code ?? 0;
+            for (const fn of slot.statusListeners) fn(slot.info);
+          },
+        },
+      );
+      return;
+    }
+
     const pty = ptySpawn(slot.spec.executable, [...slot.spec.args], {
       name: "xterm-256color",
       cols,
@@ -212,9 +284,6 @@ export function createTerminalRegistry(
       env: sanitizeEnv(slot.spec.env) as never,
     });
     slot.pty = pty;
-    slot.info.status = "running";
-    slot.info.exitCode = null;
-    slot.info.startedAt = Date.now();
     pty.onData((d: string) => emit(slot, d));
     pty.onExit((ev: IExitEvent) => {
       // A respawned slot may hear the KILLED process's exit after the new
@@ -229,7 +298,8 @@ export function createTerminalRegistry(
   }
 
   function spawn(input: SpawnInput): TerminalInfo {
-    if (!existsSync(input.cwd)) {
+    const nodeId = input.nodeId && input.nodeId.trim() !== "" ? input.nodeId : "local";
+    if (nodeId === "local" && !existsSync(input.cwd)) {
       throw new NotFoundError("terminal cwd", input.cwd);
     }
     const info: TerminalInfo = {
@@ -239,6 +309,7 @@ export function createTerminalRegistry(
       workspaceId: input.workspaceId ?? null,
       conversationId: input.conversationId ?? null,
       requirementId: input.requirementId ?? null,
+      nodeId,
       cwd: input.cwd,
       title: input.title ?? "bash",
       kind: input.kind ?? "shell",
@@ -250,6 +321,7 @@ export function createTerminalRegistry(
       info,
       spec: input.command,
       pty: null,
+      generation: 0,
       buffer: "",
       lastOutputAt: null,
       cols: input.cols ?? 80,
@@ -288,7 +360,11 @@ export function createTerminalRegistry(
     write: (id, data) => {
       const s = slotOf(id);
       if (!s) return false;
-      s.pty?.write(data);
+      if (s.info.nodeId !== "local") {
+        deps.remotePty?.write(s.info.nodeId, id, data);
+      } else {
+        s.pty?.write(data);
+      }
       return true;
     },
     resize: (id, cols, rows) => {
@@ -296,13 +372,21 @@ export function createTerminalRegistry(
       if (!s) return false;
       s.cols = cols;
       s.rows = rows;
-      s.pty?.resize(cols, rows);
+      if (s.info.nodeId !== "local") {
+        deps.remotePty?.resize(s.info.nodeId, id, cols, rows);
+      } else {
+        s.pty?.resize(cols, rows);
+      }
       return true;
     },
     close: (id) => {
       const s = slotOf(id);
       if (!s) return false;
-      s.pty?.kill();
+      if (s.info.nodeId !== "local") {
+        deps.remotePty?.kill(s.info.nodeId, id);
+      } else {
+        s.pty?.kill();
+      }
       slots.delete(id);
       // Tell attached WS clients before dropping the slot — without this
       // they only learn via the 4s poll.
@@ -314,7 +398,11 @@ export function createTerminalRegistry(
     respawn: (id, specOverride) => {
       const s = slotOf(id);
       if (!s) return null;
-      s.pty?.kill();
+      if (s.info.nodeId !== "local") {
+        deps.remotePty?.kill(s.info.nodeId, id);
+      } else {
+        s.pty?.kill();
+      }
       if (specOverride) s.spec = specOverride;
       // Reuse the last-known pane size: attached clients do not re-send
       // resize on respawn, so 80x24 here would misrender until manual resize.
@@ -337,7 +425,13 @@ export function createTerminalRegistry(
       return { tail: s.buffer.slice(-4096), lastOutputAt: s.lastOutputAt };
     },
     closeAll: () => {
-      for (const s of slots.values()) s.pty?.kill();
+      for (const s of slots.values()) {
+        if (s.info.nodeId !== "local") {
+          deps.remotePty?.kill(s.info.nodeId, s.info.terminalId);
+        } else {
+          s.pty?.kill();
+        }
+      }
       slots.clear();
     },
   };

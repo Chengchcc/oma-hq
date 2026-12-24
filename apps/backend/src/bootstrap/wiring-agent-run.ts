@@ -14,6 +14,7 @@ import type { AgentContextPort, AgentContextService } from "../features/agent-co
 import type { LedgerMessageResolver } from "../features/agent-context/ports.js";
 import { AcpBackend } from "../features/agent-run/acp/acp-backend.js";
 import { AcpModelCatalog } from "../features/agent-run/acp/model-catalog.js";
+import { createNodeSpawn } from "../features/agent-run/acp/transport.js";
 import type { BudgetGate } from "../features/agent-run/budget-gate.js";
 import { deliveryNoteOf, producedByEvent } from "../features/agent-run/delivery-gate.js";
 import { pendingActionId } from "../features/agent-run/domain.js";
@@ -53,6 +54,7 @@ import {
   renderRecentFeedbackBlock,
 } from "../features/evals/index.js";
 import type { McpRuntimeStatusStore } from "../features/mcp/index.js";
+import type { NodeGateway, NodeService } from "../features/nodes/index.js";
 import {
   createProductToolsDispatch,
   frameResultInput,
@@ -726,6 +728,8 @@ export interface AgentRunExecutionWiringDeps {
     kind: string;
     payload: Readonly<Record<string, unknown>>;
   }) => void;
+  nodeSvc?: NodeService;
+  nodeGateway?: NodeGateway;
 }
 
 /** Wire ACP backend, cooperative sandbox allowlist proxy, run lifecycle
@@ -763,6 +767,8 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     recallByRun,
     notifyDispatcher,
     onRequestCreated,
+    nodeSvc,
+    nodeGateway,
   } = deps;
 
   const agentNameOf = async (agentId: string | null): Promise<string> => {
@@ -901,8 +907,29 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     : [];
   const sandboxProxy = allowlistHosts.length > 0 ? await startAllowlistProxy(allowlistHosts) : null;
 
+  const localSpawn = createNodeSpawn(config.cancelGraceMs ?? 3_000);
+  const nodeAwareSpawn = nodeGateway
+    ? (cmd: Parameters<typeof localSpawn>[0]) => {
+        if (cmd.nodeId && cmd.nodeId !== "local") {
+          const targetNode = nodeSvc?.getNode(cmd.nodeId);
+          const remoteCwd =
+            targetNode && targetNode.roots.length > 0 && cmd.cwd.startsWith(config.dataDir)
+              ? targetNode.roots[0]!
+              : cmd.cwd;
+          return nodeGateway.spawnAcp(cmd.nodeId, {
+            harnessKey: cmd.argv[0] ?? "acp",
+            argv: cmd.argv,
+            cwd: remoteCwd,
+            env: cmd.env,
+          });
+        }
+        return localSpawn(cmd);
+      }
+    : localSpawn;
+
   const acpBackend = new AcpBackend({
     onSessionBound: (runId, nativeRef) => agentRunPort.setRunNativeSessionRef(runId, nativeRef),
+    spawnImpl: nodeAwareSpawn,
     env: {
       ...(config.omaPermissionClassifierModel
         ? { OMA_PERMISSION_CLASSIFIER_MODEL: config.omaPermissionClassifierModel }
@@ -937,9 +964,39 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     acp: { backend: acpBackend, catalog: acpCatalog },
   };
 
-  const eraSpans = createEraSpanRecorders({ db, dataDir: config.dataDir, agentSvc, opsStore });
+  const eraSpans = createEraSpanRecorders({
+    db,
+    dataDir: config.dataDir,
+    agentSvc,
+    opsStore,
+    nodeSvc,
+  });
+  if (nodeGateway) {
+    nodeGateway.onLinkEvent((ev) => {
+      try {
+        const active = db
+          .query(
+            "SELECT run_id FROM agent_run WHERE COALESCE(node_id, 'local') = ? AND status IN ('running', 'waiting')",
+          )
+          .all(ev.nodeId) as Array<{ run_id: string }>;
+        for (const row of active) {
+          opsStore.appendRunEvent(
+            row.run_id,
+            ev.kind === "interrupted" ? "node_link_interrupted" : "node_link_resumed",
+            { nodeId: ev.nodeId, ts: ev.ts, ...(ev.reason ? { reason: ev.reason } : {}) },
+          );
+        }
+      } catch {
+        // ignore during teardown
+      }
+    });
+  }
   const agentRunExecution: AgentRunExecutionService = createAgentRunExecutionService({
     budgetGate,
+    resolveNodeId: async (run) => {
+      const agent = await agentSvc.getById(run.agentId).catch(() => null);
+      return agent?.config.runtime_config.default_node_id || "local";
+    },
     onRequestCreated,
     workspaceLocks,
     productToolsTokenRegistry,

@@ -117,6 +117,8 @@ export function buildRunInput(
     readonly env?: Readonly<Record<string, string>>;
     readonly expandableVars?: readonly string[];
   },
+  /** ADR 0088: target execution node id (omitted or "local" = local hub host). */
+  nodeId?: string,
 ): BackendRunInput {
   const inputText = input.message.text ?? "";
   // `enqueueAndAcquire` ingests the just-posted user message into the branch's
@@ -210,5 +212,6 @@ export function buildRunInput(
     },
     // ADR 0038: present only on a resume dispatch.
     ...(resume ? { resume } : {}),
+    ...(nodeId ? { nodeId } : {}),
   };
 }

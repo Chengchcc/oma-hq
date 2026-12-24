@@ -42,6 +42,8 @@ export interface CodingTarget {
   harnessPane?: Partial<Record<CodingHarness, TerminalCommand>>;
   /** Member's configured default harness (falls back to `"oma"`). */
   defaultHarness?: CodingHarness;
+  /** Execution machine id ("local" = Hub host, otherwise paired remote nodeId). */
+  nodeId?: string;
 }
 
 export interface CodingRoutesDeps {
@@ -54,6 +56,7 @@ export interface CodingRoutesDeps {
     projectId: string | null | undefined,
     agentId: string,
     workspaceId?: string,
+    opts?: { nodeId?: string; cwd?: string },
   ) => Promise<CodingTarget>;
   /** ws://host:port the browser connects terminals to (direct, plan A). */
   wsBase: string;
@@ -67,6 +70,17 @@ export interface CodingRoutesDeps {
   listActiveRuns?: () => Promise<CodingActiveRun[]>;
   /** Delete/release a requirement workspace, closing its PTYs and removing its worktree. */
   deleteWorkspace?: (workspaceId: string) => Promise<{ deleted: true; closedTerminals: number }>;
+  /** Resolve human display name for an execution nodeId. */
+  resolveNodeName?: (nodeId: string) => string | undefined;
+  /** Inspect git status/diff for any terminal cwd (local or remote node). */
+  inspectTerminalGit?: (info: TerminalInfo) => Promise<{
+    isGitRepo: boolean;
+    branch?: string;
+    dirtyFiles?: string[];
+    diff?: string;
+    truncated?: boolean;
+    error?: string;
+  }>;
 }
 
 interface WsIn {
@@ -128,6 +142,7 @@ export function codingRoutes(deps: CodingRoutesDeps) {
         info.projectId,
         info.agentId,
         info.workspaceId ?? undefined,
+        { nodeId: info.nodeId, cwd: info.cwd },
       );
       const harness: CodingHarness = requestedHarness ?? target.defaultHarness ?? "oma";
       const launchLine =
@@ -168,6 +183,7 @@ export function codingRoutes(deps: CodingRoutesDeps) {
           if (query.requirementId && item.requirementId !== query.requirementId) return false;
           if (query.projectId && item.projectId !== query.projectId) return false;
           if (query.agentId && item.agentId !== query.agentId) return false;
+          if (query.nodeId && item.nodeId !== query.nodeId) return false;
           return true;
         });
         const maps = deps.labelResolver?.resolveBatch({
@@ -195,6 +211,7 @@ export function codingRoutes(deps: CodingRoutesDeps) {
             });
             return {
               ...item,
+              ...(deps.resolveNodeName ? { nodeName: deps.resolveNodeName(item.nodeId) } : {}),
               ...(labels ? { labels } : {}),
               ...(agentState !== undefined ? { agentState } : {}),
               ...(activeRuns.length > 0 ? { activeRuns } : {}),
@@ -208,6 +225,7 @@ export function codingRoutes(deps: CodingRoutesDeps) {
           requirementId: t.Optional(t.String()),
           projectId: t.Optional(t.String()),
           agentId: t.Optional(t.String()),
+          nodeId: t.Optional(t.String()),
         }),
       },
     )
@@ -219,6 +237,7 @@ export function codingRoutes(deps: CodingRoutesDeps) {
             body.projectId ?? null,
             body.agentId,
             body.workspaceId,
+            { nodeId: body.nodeId, cwd: body.cwd },
           );
           const inferredRequirementId =
             body.requirementId ??
@@ -231,6 +250,7 @@ export function codingRoutes(deps: CodingRoutesDeps) {
             workspaceId: body.workspaceId ?? null,
             conversationId: body.conversationId ?? null,
             requirementId: inferredRequirementId,
+            nodeId: target.nodeId ?? "local",
             cwd: target.cwd,
             title: body.title ?? "bash",
             command: target.shell,
@@ -245,7 +265,11 @@ export function codingRoutes(deps: CodingRoutesDeps) {
           });
           set.status = 201;
           return {
-            terminal: { ...terminal, ...(labels ? { labels } : {}) },
+            terminal: {
+              ...terminal,
+              ...(labels ? { labels } : {}),
+              ...(deps.resolveNodeName ? { nodeName: deps.resolveNodeName(terminal.nodeId) } : {}),
+            },
             omaLaunch: target.omaLaunch,
             defaultHarness: target.defaultHarness ?? ("oma" as CodingHarness),
           };
@@ -266,6 +290,8 @@ export function codingRoutes(deps: CodingRoutesDeps) {
           title: t.Optional(t.String({ minLength: 1 })),
           cols: t.Optional(t.Integer({ minimum: 2, maximum: 500 })),
           rows: t.Optional(t.Integer({ minimum: 2, maximum: 300 })),
+          nodeId: t.Optional(t.String({ minLength: 1 })),
+          cwd: t.Optional(t.String({ minLength: 1 })),
         }),
       },
     )
@@ -292,6 +318,7 @@ export function codingRoutes(deps: CodingRoutesDeps) {
             info.projectId,
             info.agentId,
             info.workspaceId ?? undefined,
+            { nodeId: info.nodeId, cwd: info.cwd },
           );
           const paneSpec =
             target.harnessPane?.[info.kind] ?? (info.kind === "oma" ? target.omaPane : undefined);
@@ -313,6 +340,23 @@ export function codingRoutes(deps: CodingRoutesDeps) {
         return Response.json({ error: "terminal not found" }, { status: 404 });
       }
       return Response.json({ ok: true });
+    })
+    .get("/api/coding/terminals/:id/diff", async ({ params: { id } }) => {
+      const info = registry.get(id);
+      if (!info) return Response.json({ error: "terminal not found" }, { status: 404 });
+      if (!deps.inspectTerminalGit) {
+        return { isGitRepo: false, error: "git inspection not configured" };
+      }
+      try {
+        return await deps.inspectTerminalGit(info);
+      } catch (err) {
+        const mapped = mapDomainError(err);
+        if (mapped) return mapped;
+        return Response.json(
+          { isGitRepo: false, error: err instanceof Error ? err.message : String(err) },
+          { status: 502 },
+        );
+      }
     })
     .post("/api/coding/ws-ticket", () => ({ ticket: tickets.mint(), wsBase }))
     .ws("/ws/coding/:id", {
