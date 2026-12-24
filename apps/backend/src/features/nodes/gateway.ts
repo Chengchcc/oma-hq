@@ -100,6 +100,7 @@ export interface NodeGateway {
       cwd: string;
       env?: Readonly<Record<string, string | undefined>>;
       label?: string;
+      productToolsManifest?: readonly unknown[];
     },
   ): AcpTransport;
   openRemotePty(
@@ -632,6 +633,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       cwd: string;
       env?: Readonly<Record<string, string | undefined>>;
       label?: string;
+      productToolsManifest?: readonly unknown[];
     },
   ): AcpTransport {
     if (!connections.has(nodeId)) {
@@ -714,6 +716,9 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       cwd: opts.cwd,
       ...(Object.keys(cleanEnv).length > 0 ? { env: cleanEnv } : {}),
       ...(opts.label ? { label: opts.label } : {}),
+      ...(opts.productToolsManifest && opts.productToolsManifest.length > 0
+        ? { productToolsManifest: [...opts.productToolsManifest] }
+        : {}),
     });
 
     if (!ok) {

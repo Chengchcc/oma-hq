@@ -921,6 +921,7 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
             argv: cmd.argv,
             cwd: remoteCwd,
             env: { ...cmd.env, OMA_MCP_TUNNEL: "1" },
+            productToolsManifest: productToolsManifest(),
           });
         }
         return localSpawn(cmd);

@@ -182,10 +182,40 @@ export async function runNodeCommand(argv: readonly string[]): Promise<number> {
       targetDir: linkCfg?.roots[0] || process.cwd(),
       activeProcesses: [],
     });
+    let udsReachable = false;
+    let activePtyCount = 0;
+    if (running) {
+      try {
+        const sessions = await queryNodePtyList(paths.socketPath);
+        udsReachable = true;
+        activePtyCount = sessions.filter((s) => s.alive).length;
+      } catch {
+        udsReachable = false;
+      }
+    }
+    let hubHealth: { ok: boolean; status?: number; latencyMs?: number; error?: string } | null =
+      null;
+    if (flags.subcommand === "doctor" && linkCfg) {
+      const t0 = Date.now();
+      try {
+        const res = await fetch(`${linkCfg.hubUrl.replace(/\/+$/, "")}/health`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        hubHealth = { ok: res.ok, status: res.status, latencyMs: Date.now() - t0 };
+      } catch (err) {
+        hubHealth = {
+          ok: false,
+          latencyMs: Date.now() - t0,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
     const payload = {
       running,
       pid: running ? pid : null,
       socketPath: paths.socketPath,
+      udsReachable,
+      activePtyCount,
       os: detectNodeOs(),
       harnesses,
       link: linkCfg
@@ -196,6 +226,7 @@ export async function runNodeCommand(argv: readonly string[]): Promise<number> {
             roots: linkCfg.roots,
           }
         : null,
+      ...(hubHealth ? { hubHealth } : {}),
       metrics,
     };
     if (flags.json) {
@@ -205,11 +236,15 @@ export async function runNodeCommand(argv: readonly string[]): Promise<number> {
         .filter((h) => h.available)
         .map((h) => h.key)
         .join(", ");
+      const hubLine = hubHealth
+        ? `hub:      ${hubHealth.ok ? `healthy (HTTP ${hubHealth.status}, ${hubHealth.latencyMs}ms)` : `unreachable (${hubHealth.error ?? `HTTP ${hubHealth.status}`})`}\n`
+        : "";
       process.stdout.write(
-        `oma node: ${running ? `running (pid ${pid})` : "stopped"}\n` +
+        `oma node: ${running ? `running (pid ${pid}, uds=${udsReachable ? "ok" : "err"}, ptys=${activePtyCount})` : "stopped"}\n` +
           `socket:   ${paths.socketPath}\n` +
           `harnesses: ${avail || "(none found on PATH)"}\n` +
           `link:     ${linkCfg ? `${linkCfg.name} -> ${linkCfg.hubUrl}` : "(not paired)"}\n` +
+          hubLine +
           `host:     CPU ${metrics.cpuPct}% · RAM ${metrics.memUsedMb}/${metrics.memTotalMb} MB · Disk ${metrics.diskFreeGb} GB free\n`,
       );
     }

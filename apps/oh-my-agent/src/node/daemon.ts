@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { arch, hostname } from "node:os";
 import { join } from "node:path";
 import {
@@ -251,6 +251,9 @@ export class NodeDaemon {
             const proxyUrl = this.ensureMcpProxy();
             spawnEnv = { ...spawnEnv, PRODUCT_TOOLS_MCP_URL: `${proxyUrl}/sse` };
             this.injectRemoteMcpConfig(frame.cwd, `${proxyUrl}/sse`);
+            if (frame.productToolsManifest && frame.productToolsManifest.length > 0) {
+              this.injectRemoteProductToolsManifest(frame.cwd, frame.productToolsManifest);
+            }
           }
           this.acpHost.spawn({
             streamId: frame.streamId,
@@ -535,6 +538,17 @@ export class NodeDaemon {
       },
     };
     writeFileSync(mcpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  /** Write `<cwd>/.oma/product-tools.json` so a remote `oma --mode acp` child
+   *  discovers Hub product tools over the local loopback SSE MCP proxy. */
+  injectRemoteProductToolsManifest(cwd: string, manifest: readonly unknown[]): void {
+    if (!isPathAllowed(cwd, this.roots) || !existsSync(cwd)) return;
+    const omaDir = join(cwd, ".oma");
+    mkdirSync(omaDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(omaDir, "product-tools.json"), `${JSON.stringify(manifest, null, 2)}\n`, {
+      mode: 0o600,
+    });
   }
 
   startMetricsLoop(): void {

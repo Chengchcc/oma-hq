@@ -103,6 +103,8 @@ export type NodeWireFrame =
       cwd: string;
       env?: Record<string, string>;
       label?: string;
+      /** Optional product-tools manifest synced to `<cwd>/.oma/product-tools.json` for remote oma runs. */
+      productToolsManifest?: unknown[];
     }
   | { type: "acp.spawned"; streamId: string; pid: number }
   | { type: "acp.stdin"; streamId: string; line: string }

@@ -455,6 +455,17 @@ export default function MachinesPage() {
                 </pre>
               </div>
             )}
+
+            <div className="space-y-1.5 rounded-lg border border-(--hairline) bg-(--panel)/50 p-3">
+              <div className="font-mono text-[10px] uppercase tracking-kicker text-(--mute)">
+                {t("Useful node commands")}
+              </div>
+              <pre className="overflow-x-auto rounded bg-black/30 p-2 font-mono text-[11px] leading-relaxed text-(--ink)">
+                {`oma node doctor      # Check daemon, harnesses & Hub latency
+oma node ls          # List active PTY terminals on this machine
+oma attach [id]      # Attach local terminal (Ctrl-] to detach)`}
+              </pre>
+            </div>
           </div>
 
           <SheetFooter>

@@ -280,6 +280,13 @@ describe("NodeDaemon", () => {
         headers: { Authorization: "Bearer ${PRODUCT_TOOLS_RUN_TOKEN}" },
         timeoutMs: 30_000,
       });
+      daemon.injectRemoteProductToolsManifest(tmpDir, [
+        { name: "wiki_list", description: "List wiki" },
+      ]);
+      const manifest = JSON.parse(
+        await Bun.file(join(tmpDir, ".oma", "product-tools.json")).text(),
+      ) as Array<{ name: string }>;
+      expect(manifest).toEqual([{ name: "wiki_list", description: "List wiki" }]);
       const res = await fetch(`${proxyBase}/sse`);
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toContain("text/event-stream");

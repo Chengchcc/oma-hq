@@ -38,4 +38,5 @@ export const nodesZh: Record<string, string> = {
   Unrestricted: "不限目录",
   "No live metrics yet": "暂无实时指标",
   Revoked: "已吊销",
+  "Useful node commands": "常用节点命令",
 };
