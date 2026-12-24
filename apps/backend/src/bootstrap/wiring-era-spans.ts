@@ -75,7 +75,7 @@ export function createEraSpanRecorders(deps: {
           persona = null;
         }
       }
-      const nodeId = agent?.config.runtime_config.default_node_id || "local";
+      const nodeId = agent?.config?.runtime_config?.default_node_id || "local";
       const nodeInfo = deps.nodeSvc?.getNode(nodeId);
       try {
         deps.db.query("UPDATE agent_run SET node_id = ? WHERE run_id = ?").run(nodeId, run.runId);
