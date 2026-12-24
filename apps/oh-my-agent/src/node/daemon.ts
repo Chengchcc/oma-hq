@@ -524,7 +524,13 @@ export class NodeDaemon {
       ...existing,
       mcpServers: {
         ...(existing.mcpServers ?? {}),
-        "product-tools": { type: "sse", url: sseUrl },
+        "product-tools": {
+          type: "sse",
+          url: sseUrl,
+          bearerTokenEnv: "PRODUCT_TOOLS_RUN_TOKEN",
+          headers: { Authorization: "Bearer ${PRODUCT_TOOLS_RUN_TOKEN}" },
+          timeoutMs: 30_000,
+        },
       },
     };
     writeFileSync(mcpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });

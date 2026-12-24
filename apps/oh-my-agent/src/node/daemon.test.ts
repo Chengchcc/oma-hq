@@ -261,11 +261,22 @@ describe("NodeDaemon", () => {
       const proxyBase = daemon.ensureMcpProxy();
       daemon.injectRemoteMcpConfig(tmpDir, `${proxyBase}/sse`);
       const mcpJson = JSON.parse(await Bun.file(join(tmpDir, ".mcp.json")).text()) as {
-        mcpServers: { "product-tools": { type: string; url: string } };
+        mcpServers: {
+          "product-tools": {
+            type: string;
+            url: string;
+            bearerTokenEnv: string;
+            headers: Record<string, string>;
+            timeoutMs: number;
+          };
+        };
       };
       expect(mcpJson.mcpServers["product-tools"]).toEqual({
         type: "sse",
         url: `${proxyBase}/sse`,
+        bearerTokenEnv: "PRODUCT_TOOLS_RUN_TOKEN",
+        headers: { Authorization: "Bearer ${PRODUCT_TOOLS_RUN_TOKEN}" },
+        timeoutMs: 30_000,
       });
       const res = await fetch(`${proxyBase}/sse`);
       expect(res.status).toBe(200);

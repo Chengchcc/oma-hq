@@ -525,8 +525,8 @@ export async function runAttachCommand(argv: readonly string[]): Promise<number>
         } catch {
           // ignore
         }
-        process.stdin.pause();
       }
+      process.stdin.pause();
       try {
         sockRef?.end();
       } catch {
