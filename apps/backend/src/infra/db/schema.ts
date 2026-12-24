@@ -1032,10 +1032,7 @@ export const node = sqliteTable(
     createdAt: integer("created_at", { mode: "number" }).notNull(),
     updatedAt: integer("updated_at", { mode: "number" }).notNull(),
   },
-  (table) => [
-    index("idx_node_status").on(table.status),
-    index("idx_node_kind").on(table.kind),
-  ],
+  (table) => [index("idx_node_status").on(table.status), index("idx_node_kind").on(table.kind)],
 );
 
 /** ADR 0088: Short-lived one-time pairing tokens exchanged via POST /api/nodes/pair. */
