@@ -256,7 +256,7 @@ describe("terminal registry P2 (kind, persist, restore)", () => {
     reg.write(t.terminalId, "ls\n");
     reg.resize(t.terminalId, 120, 40);
     activeCb!.onExit(0, null);
-    expect(exitedCode).toBe(0);
+    expect(exitedCode as number | null).toBe(0);
     expect(reg.get(t.terminalId)?.status).toBe("exited");
     reg.close(t.terminalId);
     expect(calls).toContain(`write:node_mac_1:${t.terminalId}:ls\n`);
