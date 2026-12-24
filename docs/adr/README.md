@@ -14,6 +14,7 @@
 | 0084 | workflow-as-pa-managed-team-sop(Workflow 作为 PA 自主管理的可复用团队 SOP：Git 留痕、script/cron 分级授权与沙箱验证、共享工作区与统一收件箱) | **Implemented**（2026-11-28 全 4 期落地：Git 留痕与回滚、PA 7 个 workflow 工具与 script/cron 分级提议授权 + 前端沙箱验证、共享 Requirement/Worktree 与去 yolo、统一 `/api/attention` 与房间/熔断回流、能力池路由与并发策略） |
 | 0085 | observability-telemetry-and-evals(可观测性与功能评测体系：性能遥测闭环与 Skill / Workflow 回归评测) | **Implemented**（2026-11-28 全 3 期落地：性能观察补齐 Cache 命中率、TTFT、三段耗时、Tool/Skill 聚合与递归 Trace 树；功能评测落地 `<dataDir>/evals/*.eval.json` Git 留痕 + SQLite `eval_run`/`eval_case_result`、三层 Grader、`pass@k`/`pass^k` 与 `/system/evals` A/B Diff；生产反馈 `run_feedback` 与一键沉淀用例打通 Run/Workflow/Skill 页） |
 | 0087 | era-telemetry-spans(ERA 规范遥测 Span：不建新表，最小持久化 + 读时六类投影 + 版本对比与评测断言) | **Implemented**（2026-12-22 落地：`span_meta` 与 `skill_span` 两类最小事件、目录级 Skill 版本哈希、`ok` 与 `filesRead` 追踪、`eval_run.prompt_override` 版本隔离、六类 Span 投影与 `eraConformance`、三接口 `/spans` + `/api/ops/era-stats`、`skill_activated` 的 `trigger`/`version` 断言，以及 Web `/system` 与 `/system/runs/[runId]` 视图） |
+| 0089 | distributed-resource-addressing-and-node-materialization(Hub 前缀资源 URI 与节点物化：MCP / Projects / Artifacts / Skills / Workflow) | **Proposed**（设计定稿；`@hub` authority + `skill://`、资源放置 `node_id`、节点级 MCP/Skill/Artifact 物化与 Workflow 落点分阶段实现） |
 | # | 标题 | 状态 |
 |---|---|---|
 | 0001 | loop-prune-is-post-processing | **Obsolete**（Loop 已删，2026-08-28） |

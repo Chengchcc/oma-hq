@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import { extractText, type Message, serializeMessageRevision } from "@chengchenccc/message";
 import type { BackendConfig } from "../config.js";
 import type { AgentIdentityStore } from "../features/agent/agent-identity.js";
@@ -1020,8 +1021,24 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     ledgerResolver,
     backends,
     idGen: { ulid },
-    resolveWorkspace: ({ conversationId, agentId, runId }) =>
-      workspaceForRun({ conversationId, agentId, ...(runId !== undefined ? { runId } : {}) }),
+    resolveWorkspace: async ({ conversationId, agentId, runId }) => {
+      const ws = await workspaceForRun({
+        conversationId,
+        agentId,
+        ...(runId !== undefined ? { runId } : {}),
+      });
+      if (agentId && nodeSvc) {
+        const agent = await agentSvc.getById(agentId).catch(() => null);
+        const targetNodeId = agent?.config?.runtime_config?.default_node_id;
+        if (targetNodeId && targetNodeId !== "local" && ws.root.startsWith(config.dataDir)) {
+          const node = nodeSvc.getNode(targetNodeId);
+          if (node && node.roots.length > 0) {
+            return { ...ws, root: node.roots[0]! };
+          }
+        }
+      }
+      return ws;
+    },
     searchMemory: (input) => memoryRecall.search(input),
     searchRequirements: (query, limit) => {
       const needle = query.toLowerCase();
@@ -1050,8 +1067,12 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
       : "stdio:/nonexistent",
     rewriteWorkspaceBridge: async (agentId, root) => {
       const prepared = await prepareMcpBridge(agentId);
-      writeMcpConfig(root, prepared.servers);
-      writeProductToolsManifest(root, productToolsManifest());
+      // Remote node roots (e.g. /Users/.../code on macOS) do not exist on Hub;
+      // NodeDaemon injects .mcp.json & .oma/product-tools.json on the target machine.
+      if (existsSync(root)) {
+        writeMcpConfig(root, prepared.servers);
+        writeProductToolsManifest(root, productToolsManifest());
+      }
       return { env: prepared.env, expandableVars: prepared.expandableVars };
     },
     onRunCommitted,
