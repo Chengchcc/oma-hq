@@ -20,8 +20,16 @@ Usage:
   oma node --stdio [--root <dir>]...
                                  run NDJSON node bridge directly over stdin/stdout (for SSH)
   oma node down                  stop a detached node daemon
+  oma node ls [--json]           list PTY sessions hosted by the local node
   oma node status [--json]       show daemon status, detected harnesses, and host metrics
   oma node doctor [--json]       check local harnesses, PTY support, and link configuration
+`;
+
+export const ATTACH_USAGE = `oma attach - Attach local terminal to a PTY hosted by \`oma node\`
+
+Usage:
+  oma attach [terminalId]        attach to one session (or the only running one)
+                                 detach without killing the PTY: Ctrl-]
 `;
 
 export const LINK_USAGE = `oma link - Connect this machine's node to an OmaHQ Hub
@@ -30,8 +38,12 @@ Usage:
   oma link pair --hub <url> --token <token> [--name <name>] [--root <dir>]...
                                  exchange a one-time pairing token and start linking
   oma link up [-d]               connect this machine to the paired Hub over Reverse WS
-  oma link down                  stop link / unpair (--forget clears saved credentials)
+  oma link down [--forget]       stop the linked node daemon (incl. hosted PTYs/ACP);
+                                 --forget also clears saved credentials
   oma link status [--json]       show pairing info and local node state
+
+To drop only the Hub link while keeping local PTYs alive, revoke the machine
+in the Hub (/system/machines).
 `;
 
 function isProcessAlive(pid: number): boolean {
@@ -361,7 +373,11 @@ export async function runLinkCommand(argv: readonly string[]): Promise<number> {
     const pid = readDaemonPid(paths.pidPath);
     if (pid && isProcessAlive(pid)) {
       process.kill(pid, "SIGTERM");
-      process.stdout.write(`Stopped oma link daemon (pid ${pid}).\n`);
+      process.stdout.write(
+        `Stopped linked oma node daemon (pid ${pid}) — hosted PTYs/ACP stopped too.\n`,
+      );
+    } else {
+      process.stdout.write("oma node daemon is not running.\n");
     }
     if (flags.forget) {
       clearLinkConfig(paths);
@@ -508,6 +524,10 @@ async function runNodeListPty(socketPath: string, asJson: boolean): Promise<numb
 
 /** Interactive local terminal attach (`oma attach [terminalId]`). Detach with Ctrl-]. */
 export async function runAttachCommand(argv: readonly string[]): Promise<number> {
+  if (argv.includes("-h") || argv.includes("--help")) {
+    process.stdout.write(ATTACH_USAGE);
+    return 0;
+  }
   const paths = resolveNodePaths();
   const targetArg = argv.find((a) => !a.startsWith("-"));
   let sessions: Awaited<ReturnType<typeof queryNodePtyList>>;

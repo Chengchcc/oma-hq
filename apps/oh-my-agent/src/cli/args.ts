@@ -95,6 +95,14 @@ Usage:
   oma gateway down               stop a detached gateway
   oma gateway status             installed version, running state, health
   oma gateway fetch              download + verify the gateway artifact
+  oma node up -d [--root <dir>]  start local execution node (ACP + PTY + sysmon)
+  oma node ls [--json]           list PTY sessions hosted by the local node
+  oma node status | doctor       inspect the node daemon / diagnose setup
+  oma link pair --hub <url> --token <token>
+                                 pair this machine with an OmaHQ Hub
+  oma link up -d                 connect this machine's node to the Hub (reverse WS)
+  oma link status                show pairing info and link state
+  oma attach [terminalId]        attach local terminal to a node-hosted PTY
   oma --continue                 resume the most recent session
   oma --session <id> -p "..."    one-shot follow-up on a session
   oma --permission ask -p "..."  gate bash/write/mcp behind approval cards

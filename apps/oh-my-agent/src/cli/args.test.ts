@@ -351,3 +351,25 @@ describe("oma update", () => {
     expect(escaped.update).toBeUndefined();
   });
 });
+
+describe("oma node / link / attach", () => {
+  test("top-level --help lists the new multi-machine commands", () => {
+    let usage = "";
+    try {
+      parseArgs(["--help"]);
+    } catch (err) {
+      usage = err instanceof UsageError ? err.message : "";
+    }
+    expect(usage).toContain("oma node up");
+    expect(usage).toContain("oma link pair");
+    expect(usage).toContain("oma attach");
+  });
+
+  test("node/link/attach are reserved first words", () => {
+    expect(parseArgs(["node", "status", "--json"]).nodeArgv).toEqual(["status", "--json"]);
+    expect(parseArgs(["link", "down", "--forget"]).linkArgv).toEqual(["down", "--forget"]);
+    expect(parseArgs(["attach", "t-1"]).attachArgv).toEqual(["t-1"]);
+    // Further in, they are ordinary prompt words.
+    expect(parseArgs(["explain", "oma", "link"]).prompt).toBe("explain oma link");
+  });
+});
