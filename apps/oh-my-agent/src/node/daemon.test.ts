@@ -265,6 +265,7 @@ describe("NodeDaemon", () => {
           "product-tools": {
             type: string;
             url: string;
+            bearer_token_env_var: string;
             bearerTokenEnv: string;
             headers: Record<string, string>;
             timeoutMs: number;
@@ -275,6 +276,7 @@ describe("NodeDaemon", () => {
         type: "sse",
         url: `${proxyBase}/sse`,
         bearerTokenEnv: "PRODUCT_TOOLS_RUN_TOKEN",
+        bearer_token_env_var: "PRODUCT_TOOLS_RUN_TOKEN",
         headers: { Authorization: "Bearer ${PRODUCT_TOOLS_RUN_TOKEN}" },
         timeoutMs: 30_000,
       });

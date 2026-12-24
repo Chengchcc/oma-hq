@@ -528,6 +528,7 @@ export class NodeDaemon {
           type: "sse",
           url: sseUrl,
           bearerTokenEnv: "PRODUCT_TOOLS_RUN_TOKEN",
+          bearer_token_env_var: "PRODUCT_TOOLS_RUN_TOKEN",
           headers: { Authorization: "Bearer ${PRODUCT_TOOLS_RUN_TOKEN}" },
           timeoutMs: 30_000,
         },
