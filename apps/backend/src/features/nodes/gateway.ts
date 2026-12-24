@@ -309,13 +309,30 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
         activeMcpStreams.set(frame.reqId, ctrl);
         void (async () => {
           try {
+            const upstreamOrigin = new URL(upstreamBase).origin;
             const targetUrl = new URL(
               frame.path.startsWith("/") ? frame.path : `/${frame.path}`,
               upstreamBase,
             );
+            const allowedPath =
+              targetUrl.pathname === "/sse" ||
+              targetUrl.pathname === "/mcp" ||
+              targetUrl.pathname === "/messages" ||
+              targetUrl.pathname.startsWith("/messages/");
+            if (targetUrl.origin !== upstreamOrigin || !allowedPath) {
+              sendFrame(nodeId, {
+                type: "mcp.http_res",
+                reqId: frame.reqId,
+                status: 403,
+                headers: { "content-type": "text/plain" },
+                body: "Forbidden MCP tunnel target",
+              });
+              return;
+            }
             const res = await fetch(targetUrl.toString(), {
               method: frame.method,
               headers: frame.headers,
+              redirect: "manual",
               signal: ctrl.signal,
               ...(frame.body !== undefined && frame.method !== "GET" && frame.method !== "HEAD"
                 ? { body: frame.body }
