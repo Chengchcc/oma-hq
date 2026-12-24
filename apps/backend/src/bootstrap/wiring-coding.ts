@@ -176,6 +176,7 @@ export function wireCodingAndWorktrees(deps: CodingWiringDeps) {
             resize: (nodeId, sessionId, cols, rows) =>
               nodeGateway.resizeRemotePty(nodeId, sessionId, cols, rows),
             kill: (nodeId, sessionId) => nodeGateway.killRemotePty(nodeId, sessionId),
+            isOnline: (nodeId) => nodeGateway.hasLiveConnection(nodeId),
           },
         }
       : {}),

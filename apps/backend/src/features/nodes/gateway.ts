@@ -68,6 +68,8 @@ export interface NodeGateway {
   handleSocketClose(nodeId: string, socket: NodeSocketLike, reason?: string): void;
   disconnectNode(nodeId: string, reason?: string, code?: number): void;
   isNodeOnline(nodeId: string): boolean;
+  /** True only when an actual WS or UDS socket is attached for `nodeId` (including `"local"`). */
+  hasLiveConnection(nodeId: string): boolean;
   getNodeLive(nodeId: string): NodeLiveSnapshot;
   listNodesWithLive(): NodeWithLive[];
   getMetricsHistory(nodeId: string): NodeMetricsPoint[];
@@ -537,6 +539,10 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     return connections.has(nodeId);
   }
 
+  function hasLiveConnection(nodeId: string): boolean {
+    return connections.has(nodeId);
+  }
+
   function countActiveForNode(nodeId: string): { acp: number; pty: number } {
     let acpCount = 0;
     for (const r of acpRelays.values()) {
@@ -828,6 +834,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     handleSocketClose,
     disconnectNode,
     isNodeOnline,
+    hasLiveConnection,
     getNodeLive,
     listNodesWithLive,
     getMetricsHistory,

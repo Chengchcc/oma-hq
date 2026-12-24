@@ -76,6 +76,7 @@ interface Slot {
   info: TerminalInfo;
   spec: TerminalCommand;
   pty: IPty | null;
+  viaRemote?: boolean;
   generation: number;
   buffer: string;
   /** Timestamp (epoch ms) of the last byte emitted by this PTY, for semantic state inference. */
@@ -126,6 +127,7 @@ export interface RemotePtyBridge {
   write(nodeId: string, sessionId: string, data: string): void;
   resize(nodeId: string, sessionId: string, cols: number, rows: number): void;
   kill(nodeId: string, sessionId: string): void;
+  isOnline?(nodeId: string): boolean;
 }
 
 export interface TerminalRegistry {
@@ -240,7 +242,9 @@ export function createTerminalRegistry(
     slot.info.exitCode = null;
     slot.info.startedAt = Date.now();
 
-    if (slot.info.nodeId !== "local") {
+    const useRemote = slot.info.nodeId !== "local" || Boolean(deps.remotePty?.isOnline?.("local"));
+    slot.viaRemote = useRemote;
+    if (useRemote) {
       if (!deps.remotePty) {
         throw new Error(`Remote PTY bridge is not configured for node "${slot.info.nodeId}"`);
       }
@@ -360,7 +364,7 @@ export function createTerminalRegistry(
     write: (id, data) => {
       const s = slotOf(id);
       if (!s) return false;
-      if (s.info.nodeId !== "local") {
+      if (s.viaRemote) {
         deps.remotePty?.write(s.info.nodeId, id, data);
       } else {
         s.pty?.write(data);
@@ -372,7 +376,7 @@ export function createTerminalRegistry(
       if (!s) return false;
       s.cols = cols;
       s.rows = rows;
-      if (s.info.nodeId !== "local") {
+      if (s.viaRemote) {
         deps.remotePty?.resize(s.info.nodeId, id, cols, rows);
       } else {
         s.pty?.resize(cols, rows);
@@ -382,7 +386,7 @@ export function createTerminalRegistry(
     close: (id) => {
       const s = slotOf(id);
       if (!s) return false;
-      if (s.info.nodeId !== "local") {
+      if (s.viaRemote) {
         deps.remotePty?.kill(s.info.nodeId, id);
       } else {
         s.pty?.kill();
@@ -398,7 +402,7 @@ export function createTerminalRegistry(
     respawn: (id, specOverride) => {
       const s = slotOf(id);
       if (!s) return null;
-      if (s.info.nodeId !== "local") {
+      if (s.viaRemote) {
         deps.remotePty?.kill(s.info.nodeId, id);
       } else {
         s.pty?.kill();
@@ -426,9 +430,9 @@ export function createTerminalRegistry(
     },
     closeAll: () => {
       for (const s of slots.values()) {
-        if (s.info.nodeId !== "local") {
-          deps.remotePty?.kill(s.info.nodeId, s.info.terminalId);
-        } else {
+        // Remote & standalone-node PTYs outlive backend restarts (ADR 0088);
+        // only tear down in-process bun-pty handles.
+        if (!s.viaRemote) {
           s.pty?.kill();
         }
       }

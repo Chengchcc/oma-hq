@@ -16,4 +16,5 @@ export {
   type RemotePtyCallbacks,
 } from "./gateway.js";
 export { type NodeRoutesOptions, nodeRoutes } from "./http.js";
+export { type LocalNodeUdsBridge, startLocalNodeUdsBridge } from "./local-uds-bridge.js";
 export { collectLocalHostMetrics, createNodeService, type NodeService } from "./service.js";

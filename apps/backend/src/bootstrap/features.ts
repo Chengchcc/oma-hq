@@ -25,7 +25,11 @@ import { sqliteConversationAdapter } from "../features/conversation/index.js";
 import { createConfiguredSummarizer } from "../features/conversation/summarize.js";
 import { type EvalMockAskSession, resolveEvalMockAsk } from "../features/evals/index.js";
 import { createMcpRuntimeStatusStore } from "../features/mcp/index.js";
-import { createNodeGateway, createNodeService } from "../features/nodes/index.js";
+import {
+  createNodeGateway,
+  createNodeService,
+  startLocalNodeUdsBridge,
+} from "../features/nodes/index.js";
 import type {
   ProductToolsService,
   ProductToolsServiceDeps,
@@ -115,6 +119,8 @@ export async function installFeatures(services: BackendServices): Promise<Instal
   const nodeGateway = createNodeGateway(nodeSvc, {
     mcpUpstreamUrl: config.productToolsMcpUrl,
   });
+  const localNodeBridge =
+    process.env.OMA_DISABLE_LOCAL_NODE_UDS === "1" ? null : startLocalNodeUdsBridge(nodeGateway);
 
   const busyGuard: { check: ((agentId: string) => void) | undefined } = { check: undefined };
   const workspaceLocks = createWorkspaceLockRegistry();
@@ -688,6 +694,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     larkBotRegistry,
     closeMcpServers,
     closeSandboxProxy: async () => {
+      localNodeBridge?.stop();
       nodeGateway.dispose();
       await sandboxProxy?.close();
     },

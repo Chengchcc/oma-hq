@@ -910,18 +910,23 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
   const localSpawn = createNodeSpawn(config.cancelGraceMs ?? 3_000);
   const nodeAwareSpawn = nodeGateway
     ? (cmd: Parameters<typeof localSpawn>[0]) => {
-        if (cmd.nodeId && cmd.nodeId !== "local") {
-          const targetNode = nodeSvc?.getNode(cmd.nodeId);
+        const targetNodeId = cmd.nodeId || "local";
+        const useNodeGateway = targetNodeId !== "local" || nodeGateway.hasLiveConnection("local");
+        if (useNodeGateway) {
+          const targetNode = nodeSvc?.getNode(targetNodeId);
           const remoteCwd =
-            targetNode && targetNode.roots.length > 0 && cmd.cwd.startsWith(config.dataDir)
+            targetNodeId !== "local" &&
+            targetNode &&
+            targetNode.roots.length > 0 &&
+            cmd.cwd.startsWith(config.dataDir)
               ? targetNode.roots[0]!
               : cmd.cwd;
-          return nodeGateway.spawnAcp(cmd.nodeId, {
+          return nodeGateway.spawnAcp(targetNodeId, {
             harnessKey: cmd.argv[0] ?? "acp",
             argv: cmd.argv,
             cwd: remoteCwd,
-            env: { ...cmd.env, OMA_MCP_TUNNEL: "1" },
-            productToolsManifest: productToolsManifest(),
+            env: targetNodeId !== "local" ? { ...cmd.env, OMA_MCP_TUNNEL: "1" } : cmd.env,
+            ...(targetNodeId !== "local" ? { productToolsManifest: productToolsManifest() } : {}),
           });
         }
         return localSpawn(cmd);
