@@ -35,6 +35,8 @@
  │  - 认证、一次性配对码 +「这是我的电脑」二次确认、凭据吊销        │
  │  - Web/Lark 连接、推送、独立大流中继 (/ws/node)                  │
  │  - 铁律：零模型调用、零子进程执行、不直连工作区磁盘              │
+ │  - 现状：Hub 与 Manager 同进程；节点注册表/配对令牌直接读写      │
+ │    SQLite（node / node_pairing_token）——拆分时才改为 RPC/受限DB  │
  └──────────────────────────────┬───────────────────────────────────┘
                                 │ Phase 1-2: 同进程模块边界
                                 │ Phase 3:   可拆分为独立公网薄 Hub 进程
@@ -50,14 +52,16 @@
         ▼                       ▼                       ▼
  ┌──────────────────────────────────────────────────────────────────┐
  │ 3. Resident Node（每台电脑常驻 `oma node up -d` · Harness 无关）  │
- │  ├─ node-attach.sock ◄── 控制面唯一入口（传输层无关，支持续传）  │
- │  ├─ 内置 NativePtyHost：                                         │
- │  │    常驻 bun-pty + ring-buffer + pty-state (working/blocked)   │
- │  │    + 多端同屏附着（Web /coding + Phase 2 本地 `oma attach`）  │
- │  ├─ ACP Runtime 宿主：                                           │
- │  │    本地拉起 claude / codex / omp / pi / oma 等子进程并缓冲事件│
- │  ├─ node.sock ◄── Phase 2 本地 `oma attach`、CLI Hook、本地 MCP  │
- │  └─ Workspace & Sysmon：git worktree/status/diff、机器负载/磁盘  │
+ │  ├─ node.sock ◄── 本地唯一入口（UDS；`local`、`oma link`、`ssh`  │
+ │  │                都桥到这里；`oma attach` 等本地客户端经此接入）│
+ │  ├─ 内置 NativePtyHost（现状：`Bun.spawn` 内建 terminal）：      │
+ │  │    SpoolBuffer 环形缓冲(1 MiB) + 广播 + 存活 + 直接 resize    │
+ │  │    （working/blocked/idle 语义状态由 Hub 侧 `pty-state` 计算， │
+ │  │     不在 Node 内；`latest-active` 尺寸协商目前只是设计）      │
+ │  ├─ AcpHost：                                                    │
+ │  │    本地拉起 claude / codex / omp / pi / oma 等子进程并转发 ACP│
+ │  ├─ MCP 代理：反代 Hub product-tools，写 `.mcp.json`/manifest    │
+ │  └─ Workspace & Sysmon：git status/diff、机器负载/磁盘/harness   │
  └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -70,11 +74,13 @@
   - **为什么不新建 workspace 包**：`.github/workflows/publish.yml` 采用 npm OIDC Trusted Publishing（无静态 `NPM_TOKEN`），新增未在 npmjs.com 预注册 OIDC 的包会导致发版流水线失败；复用已走通 OIDC 的已有包可零阻碍随版本发布。落点选 `message` 而非 `api-contract`：后者以 `elysia` 为 peerDependency，会被 npm 自动装进每个 `oma` 用户环境；`message` 是无 peer 的通用协议包，且 oma 已依赖它。
 
 ### D3 自研精简内置 `NativePtyHost`，不依赖外部 `herdr`
-- 在 `oma node` 内提供内置的 **`NativePtyHost`**（与 `apps/backend/src/features/coding/` 同源的 `bun-pty` + ring-buffer + `pty-state` 语义检测，状态快照存放在本机 `~/.oma/node/terminals.json`），保留薄接口 `TerminalHost` 以便未来可选扩展外部宿主。
-- 多端同时连接同一 PTY 时采用 **`latest-active` 尺寸策略**：仅最近一次产生键盘输入的客户端触发 `pty.resize(cols, rows)`，只读观看端不抢终端尺寸。
+- 在 `oma node` 内提供内置的 **`NativePtyHost`**（`apps/oh-my-agent/src/node/pty-host.ts`，用 `Bun.spawn` 内建 `terminal` 拉起 PTY，不走 `bun-pty`）：负责 spool 环形缓冲（1 MiB，供 `pty.attach` 回放）、广播、存活与 `pty.resize`。
+- **现状修正**：`working/blocked/idle` 语义状态不在 Node 内——由 Hub 侧 `apps/backend/src/features/coding/pty-state.ts` + `workspaces.ts:resolveTerminalAgentState` 根据输出尾部、`lastOutputAt` 与 `.oma/agent-status.json` 计算。
+- 多端同时连接同一 PTY 时的 **`latest-active` 尺寸策略**目前仍是 ADR 0083 的设计，Node 的 `pty.resize` 现在只是直接 resize。
 
 ### D4 连接器（`oma link`）与常驻节点（`oma node`）解耦 + 闪断无损续传
-- `oma node` 只监听本地 `~/.oma/node/node-attach.sock`（权限 `0600`），不感知公网与重连；`local`、`ssh <host> oma node --stdio`、`oma link up` 三种模式全部桥接到这同一个 Socket。
+- `oma node` 只监听本地 `~/.oma/node/node.sock`（权限 `0600`），不感知公网与重连；`local`（后端 UDS 桥）、`ssh <host> oma node --stdio`、`oma link up` 三种模式全部桥接到这同一个 Socket。
+- **现状修正**：`LinkClient` 运行在 node daemon 进程内（没有独立的 link 进程）。因此 `oma link down` 读 `pidPath` 并 SIGTERM 的就是 node daemon，会连带停止本机托管的 PTY/ACP；只想断 Hub 连接而保留本机终端，只能在 Hub `/system/machines` 吊销（close `4002` 只停 `LinkClient`，daemon 与 PTY 继续运行）。
 - **控制流与大数据流分流**：主控制通道单帧上限 ≤ 256 KiB；PTY 实时字节流与大产物传输通过流通道隔离或分片节流，防止慢网大包饿死心跳（实际心跳参数与缺口见下方「心跳与存活判定」）。
 - **闪断续传（`rpc.resume`）**：Node 为每个活跃 ACP Run 与 PTY 维护单调递增 `seq` 的 `SpoolBuffer`（保留 60s 窗口），Manager 维护 30s 宽限窗口；闪断重连后发送 `rpc.resume { connectionGen, cursors }` 补齐断联期间帧，不杀进程、不丢输出。
 - **SQLite 事务铁律**：Manager 调用任何跨 Node RPC 前必须先结束 SQLite 事务，严禁持锁等待网络 I/O。
@@ -118,6 +124,92 @@
 3. **可观测大盘按机器聚合与筛选（`/system` + `/today`）**：
    - `GET /api/telemetry/summary` 支持 `?nodeId=` 过滤，并在 `byAgent` / `byModel` 旁新增 **`byNode` 聚合维度**（各机器运行次数、成功率、P50/P95 耗时、Token 花费、断链重连次数）；
    - Web `/system`（Observability）顶部展示 **Fleet 集群健康条**（在线机器数、RTT、磁盘/负载告警、全集群子进程列表），支持按 `Machine` 筛选统计与 Trace，每条 Run 与 ERA Span 抽屉均展示执行机器徽标。
+
+### D8 可观测服务端的层级归属（Node 采集 → Hub 接入 → Manager 存储与查询）
+
+可观测的**服务端（存储、聚合、查询、告警）归属 Manager**，不放 Hub；当前 Hub 与 Manager 同进程，因此代码上落在 `apps/backend/src/features/runtime-ops` 与 ERA span 相关模块，但按逻辑归属是 Manager：
+
+| 层 | 职责 | 不做的事 |
+|---|---|---|
+| **Node** | 数据生产者：`node.metrics`（Sysmon 快照）、ACP/PTY 事件、工具错误、`.oma/agent-status.json` | 不存历史、不做聚合与查询 |
+| **Hub** | 公网接入边界：`/ws/node` 鉴权、帧合法性校验、按节点限流，把遥测转发给 Manager；拆成独立薄进程后只加短暂 inbound buffer 防止 Manager 短时不可用丢数据 | 不做长期存储、不做查询与告警；不调用模型、不执行子进程、不直连工作区磁盘（D1 铁律） |
+| **Manager** | 唯一落库与查询处：SQLite 事实源（`agent_run_event` / 会话账本 / `agent_run` 等）、ERA span 投影、成功率耗时分位、花费、失败收件箱、告警规则与推送 | 不直接面公网做 TLS/连接管理 |
+| **Surfaces** | Web `/system`（Observability）、`/today`、Lark 通知卡：只展示与查询 | 不持事实 |
+
+- **为什么不属于 Hub**：可观测需要和业务事实 join（Run ↔ conversation ↔ agent 版本 ↔ eval 结果 ↔ workflow node），还要做索引、聚合和保留策略；这些都在 Manager 的 SQLite 里。Hub 越薄，公网攻击面越小。
+- **接口现状（以代码为准）**：可观测接口是 `/api/ops/*`（`system-metrics`、`surfaces`、`agents/:id/runtime`）、`/api/telemetry/summary|digest`、`/api/agent-runs/:runId/telemetry|trace`；**没有** `/api/observability/*`。
+- **缓冲与续传现状**：Node 侧本地缓冲目前只有 PTY 的进程内 `SpoolBuffer`（供 `pty.attach` 回放）；`sysmon` 与运行事件**没有**持久缓冲或重连续传，D4 的 `rpc.resume` 尚未实现——「离线缓存、重连补发」属规划项而非现状。
+- **与外部可观测对接**：未来若接 Prometheus / OpenTelemetry，导出发生在 Manager（多一个 exporter），Hub 不参与。
+- **拆分前后**：当前 Hub + Manager 同进程、共享 SQLite，所以分界只是模块边界；真拆成两个进程时，Hub 只保留接入/校验/转发，节点配对令牌校验要么走 Manager RPC，要么 Hub 保留对 `node` / `node_pairing_token` 的受限 DB 访问。
+
+### D9 术语澄清：Hub / Manager / Node / Surfaces（与 herdr 类比、当前落地与多 Hub 演进）
+
+#### 1. 四个词各自是什么
+
+| 术语 | 概念 | 负责 | 不负责 |
+|---|---|---|---|
+| **Node**（`oma node up -d`） | 某一台电脑上的执行代理；每台机器一个，`local` 也是它 | 本机 PTY、ACP 子进程、工作目录/Git、机器指标、MCP 反向代理 | 模型密钥（用本机配置）、数据库、产品逻辑、全局调度 |
+| **Link**（`oma link`） | 跑在 Node 守护进程内的出站连接器（没有独立进程） | 主动连 Hub `/ws/node` 的 WSS、配对、重连、凭据吊销停止 | — |
+| **Hub** | 公网接入与中继边界 | 认证/票据、Web/Lark 接入、节点配对/吊销、`/ws/node` 中继、帧校验与限流 | 长期存储、模型调用、子进程执行、直连工作区磁盘（铁律见 D1） |
+| **Manager** | 产品控制面（`apps/backend` 核心业务） | SQLite 唯一事实源（会话账本、需求、Workflow、Eval、Wiki、`agent_run` 等）、PA 编排、节点注册表、路由到 Node | 面公网做 TLS/连接管理 |
+| **Surfaces** | 交互入口：Web（Next.js）、Lark bot、CLI | 展示、触发请求、查询 | 不持有事实；换掉/离线不影响已有会话 |
+
+**Node 内部组成（现状）**：
+
+| 组件 | 现状 |
+|---|---|
+| **NativePtyHost**（`apps/oh-my-agent/src/node/pty-host.ts`） | 管理本机 PTY：spool 环形缓冲（1 MiB，供 `pty.attach` 回放）、广播、存活与直接 `pty.resize`。**不含** `working/blocked/idle` 语义检测——语义状态在 Hub 侧 `features/coding/pty-state.ts` + `workspaces.ts:resolveTerminalAgentState` 基于输出尾部、`lastOutputAt` 与 `.oma/agent-status.json` 计算；`latest-active` 尺寸协商目前只是 ADR 0083 的设计 |
+| **AcpHost** | 在本机拉起 `claude` / `codex` / `omp` / `pi` / `oma` 子进程，stdio ACP 转发；cwd 限定在 `--root` 白名单内，剥离敏感环境变量 |
+| **Git inspect** | 在本地执行 `git status` / `diff` / worktree 状态查询（`/coding` 右侧 diff 数据来源） |
+| **Sysmon** | 每 15s 上报主机名、OS/CPU/内存/磁盘、已探测 harness 与活跃子进程 |
+| **MCP 代理 + 清单注入** | 替本机 Agent 把 MCP（含 Hub `product-tools` SSE）经 `/ws/node` 回连 Hub，并在 cwd 写 `.mcp.json` / `.oma/product-tools.json` |
+| **本地入口** | 只暴露 `~/.oma/node/node.sock`（0600）与 `node.pid`；`local` 走 UDS 桥接、`oma link` 走 WSS、`ssh` 的 `oma node --stdio` 都桥到同一入口，Node 不感知来源 |
+
+**Link 与 Node 的真实关系**：`LinkClient` 在 node daemon 进程内创建，没有单独 link 进程。因此 `oma link down` 读 `paths.pidPath` 并 SIGTERM 的就是 node daemon，会连带停止本机托管的 PTY/ACP（`oma attach` 随之失效），不只是断链；只想断 Hub 连接且保留本机终端，只能在 Hub `/system/machines` 吊销（close `4002`，只停 `LinkClient`，daemon 与 PTY 继续）。
+
+#### 2. Hub 与 Manager 的区别（当前与未来）
+
+- **当前**：Hub 与 Manager 是同一个 `apps/backend` 进程里的两个逻辑职责，共享一个 SQLite 文件。**Hub 目前确实会读写 SQLite**——`features/nodes/service.ts` 的节点注册表、配对 Token、吊销都直接读写 `node` / `node_pairing_token`。D1 给 Hub 的铁律只有三条：**零模型调用、零子进程执行、不直连工作区磁盘**。
+- **为什么仍要分**：安全边界（公网暴露面只有接入层）、可演进（换接入协议/加 WS 集群不动业务）、代码结构（`features/nodes/` 属 Hub，业务功能属 Manager）。Phase 3 才考虑真拆成独立薄 Hub 进程；拆时节点配对令牌校验要么走 Manager RPC，要么 Hub 保留对 `node` / `node_pairing_token` 的受限 DB 访问。
+
+#### 3. 与 herdr 的类比
+
+Herdr（"tmux for AI coding agents"）是一台机器上的多 PTY/Agent 管理器：管窗格、拉起 harness、识别 working/blocked/idle、支持附着与缓冲回放。
+
+| herdr | 本系统 |
+|---|---|
+| 一台机器上的 herdr 守护进程与多个 pane | **一个 Node** 管一台机器的 PTY 与 ACP 子进程（Harness 无关） |
+| 一个 pane 跑 `claude` / `omp` / `pi` | **Node 内 AcpHost / NativePtyHost 平等驱动各 harness** |
+| 状态识别 working/blocked/idle | **由 Hub 侧 `pty-state` 计算**（不在 Node 内，见上表） |
+| `herdr attach` 回到某个 pane | **`oma attach <id>` 附着到 Node 托管的 PTY** |
+| 掉线重连、缓冲回放 | **ring-buffer 回放（PTY `SpoolBuffer`）；后端重启不杀终端**（UDS 桥接 + 待连接暂存） |
+| 只管这一台机器 | **Node 只管本机；N 台机器 = N 个 Node** |
+
+**Hub 是 herdr 没有的一层**：它把 N 个 herdr 式节点组织成一套多机产品平台（在线机器注册表、任务/终端路由、统一鉴权配对吊销、产品事实账本）。
+
+#### 4. 表面层（Surfaces）
+
+```
+Web (:3001, BFF + /ws/ahp + /ws/coding/:id)   Lark bot   oma CLI
+                    └──────────────┬──────────────┘
+                                   ▼
+                     Hub + Manager（apps/backend :3000）
+                                   │ /ws/node 或本机 UDS
+                         ┌─────────┴─────────┐
+                         ▼                   ▼
+                  Node: local        Node: 你的 MacBook / 远程机
+```
+Web、Lark bot、CLI 只是表面：所有读写最终落到 Hub/Manager；它们不持事实、可替换、可离线。
+
+#### 5. 多 Hub 演进（1 Manager ↔ N Hub）
+
+架构上可行，但**节点的实时连接只存在于某一个 Hub 进程内存里**（`/ws/node` 在哪个 Hub 上线，只有它能向该节点发帧）。所以 1 Manager : N Hub 必须先解决三件事：
+
+1. **连接归属/路由**：维护「nodeId → hubId」路由表，或把长连接集中到单一 Gateway / 共享连接注册表；
+2. **身份与凭据一致**：`nodeToken` 的签发、吊销、鉴权由 Manager（或共享存储）唯一判定，不能每个 Hub 各存一份；
+3. **表面接入**：Web/Lark 的会话与 AHP 订阅要么 sticky 到同一个 Hub，要么共享状态。
+
+演进顺序：**当前/短期 1 Manager : 1 Hub : N Node**；中期可把 Hub 做成无状态接入层 + 集中 Gateway 再扩副本；长期多租户/多区域则是多个独立 Manager 各自配自己的 Hub（跨 Manager 不做联邦，用 ADR 0089 的 `@hubId` 区分）。
 
 ### 实现对照与偏差（2026-12-24 review，后续实现以本节与实际代码为准）
 
