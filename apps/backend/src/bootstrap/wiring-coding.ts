@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackendConfig } from "../config.js";
 import type { AgentService } from "../features/agent/index.js";
@@ -246,6 +247,15 @@ export function wireCodingAndWorktrees(deps: CodingWiringDeps) {
           if (nodeSvc?.getNode(entryNodeId)) {
             pendingRemoteTerminals.set(entry.terminalId, entry);
           }
+          continue;
+        }
+        if (
+          entryNodeId === LOCAL_NODE_ID &&
+          nodeGateway &&
+          !nodeGateway.hasLiveConnection(LOCAL_NODE_ID) &&
+          existsSync(join(homedir(), ".oma", "node", "node.sock"))
+        ) {
+          pendingRemoteTerminals.set(entry.terminalId, entry);
           continue;
         }
         await spawnRestoredEntry(entry);
