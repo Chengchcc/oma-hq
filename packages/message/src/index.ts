@@ -66,6 +66,7 @@ export type {
   MessageUsage,
 } from "./message.js";
 export {
+  formatNodeRootSpec,
   NODE_CAPABILITIES,
   NODE_DEFAULT_HEARTBEAT_MS,
   NODE_DEFAULT_METRICS_MS,
@@ -80,8 +81,11 @@ export {
   type NodeProblem,
   type NodeProblemCode,
   type NodePtySessionSummary,
+  type NodeRootMode,
+  type NodeRootSpec,
   type NodeSysMetrics,
   type NodeWireFrame,
+  parseNodeRootSpec,
   parseNodeWireFrame,
   SIGNED_NODE_FRAME_TYPES,
   type SkillSyncFile,

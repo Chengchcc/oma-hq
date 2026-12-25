@@ -53,6 +53,22 @@ export interface RemotePtyCallbacks {
   onExit: (code: number | null, signal: string | null) => void;
 }
 
+export interface RemoteWorkspaceStatusResult {
+  exists: boolean;
+  isGitRepo: boolean;
+  branch?: string;
+  ahead?: number;
+  behind?: number;
+  dirtyFiles?: string[];
+  error?: string;
+}
+
+export interface RemoteWorkspaceDiffResult {
+  diff: string;
+  truncated: boolean;
+  error?: string;
+}
+
 export interface RemoteGitInspectResult {
   isGitRepo: boolean;
   branch?: string;
@@ -152,6 +168,23 @@ export interface NodeGateway {
     cwd: string,
     timeoutMs?: number,
   ): Promise<RemoteGitInspectResult>;
+  workspaceStatus(
+    nodeId: string,
+    cwd: string,
+    baseRef?: string,
+    timeoutMs?: number,
+  ): Promise<RemoteWorkspaceStatusResult>;
+  workspaceDiff(
+    nodeId: string,
+    cwd: string,
+    baseRef?: string,
+    timeoutMs?: number,
+  ): Promise<RemoteWorkspaceDiffResult>;
+  workspaceRemove(
+    nodeId: string,
+    cwd: string,
+    timeoutMs?: number,
+  ): Promise<{ removed: boolean; error?: string }>;
   dispose(): void;
 }
 
@@ -200,6 +233,15 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     {
       nodeId: string;
       resolve: (res: { rootPath: string; skipped: boolean }) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  const pendingWorkspaceRpcs = new Map<
+    string,
+    {
+      nodeId: string;
+      resolve: (res: unknown) => void;
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
     }
@@ -546,6 +588,48 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
         }
         return;
       }
+      case "workspace.status_res": {
+        const pending = pendingWorkspaceRpcs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingWorkspaceRpcs.delete(frame.reqId);
+          pending.resolve({
+            exists: frame.exists,
+            isGitRepo: frame.isGitRepo,
+            branch: frame.branch,
+            ahead: frame.ahead,
+            behind: frame.behind,
+            dirtyFiles: frame.dirtyFiles,
+            error: frame.error,
+          } satisfies RemoteWorkspaceStatusResult);
+        }
+        return;
+      }
+      case "workspace.diff_res": {
+        const pending = pendingWorkspaceRpcs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingWorkspaceRpcs.delete(frame.reqId);
+          if (frame.error) {
+            pending.reject(new Error(frame.error));
+          } else {
+            pending.resolve({
+              diff: frame.diff ?? "",
+              truncated: Boolean(frame.truncated),
+            } satisfies RemoteWorkspaceDiffResult);
+          }
+        }
+        return;
+      }
+      case "workspace.remove_res": {
+        const pending = pendingWorkspaceRpcs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingWorkspaceRpcs.delete(frame.reqId);
+          pending.resolve({ removed: frame.removed, error: frame.error });
+        }
+        return;
+      }
       case "node.error": {
         if (frame.sessionId) {
           ptyCallbacks.get(frame.sessionId)?.onData(`\r\n[node error] ${frame.message}\r\n`, 0);
@@ -575,6 +659,12 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       if (pending.nodeId !== nodeId) continue;
       clearTimeout(pending.timer);
       pendingSkillSyncs.delete(reqId);
+      pending.reject(new Error(`Target node "${nodeId}" disconnected`));
+    }
+    for (const [reqId, pending] of [...pendingWorkspaceRpcs.entries()]) {
+      if (pending.nodeId !== nodeId) continue;
+      clearTimeout(pending.timer);
+      pendingWorkspaceRpcs.delete(reqId);
       pending.reject(new Error(`Target node "${nodeId}" disconnected`));
     }
   }
@@ -969,6 +1059,79 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     });
   }
 
+  function callWorkspaceRpc<T>(
+    nodeId: string,
+    frame: Extract<
+      NodeWireFrame,
+      { type: "workspace.status" | "workspace.diff" | "workspace.remove" }
+    >,
+    timeoutMs: number,
+  ): Promise<T> {
+    if (!connections.has(nodeId)) {
+      return Promise.reject(new Error(`Target node "${nodeId}" is offline`));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingWorkspaceRpcs.delete(frame.reqId);
+        reject(new Error(`Remote ${frame.type} timed out on node "${nodeId}"`));
+      }, timeoutMs);
+      timer.unref?.();
+      pendingWorkspaceRpcs.set(frame.reqId, {
+        nodeId,
+        resolve: resolve as (res: unknown) => void,
+        reject,
+        timer,
+      });
+      const ok = sendFrame(nodeId, maybeSign(nodeId, frame));
+      if (!ok) {
+        clearTimeout(timer);
+        pendingWorkspaceRpcs.delete(frame.reqId);
+        reject(new Error(`Failed to send ${frame.type} to node "${nodeId}"`));
+      }
+    });
+  }
+
+  function workspaceStatus(
+    nodeId: string,
+    cwd: string,
+    baseRef?: string,
+    timeoutMs = 10_000,
+  ): Promise<RemoteWorkspaceStatusResult> {
+    const reqId = `ws_st_${randomUUID().slice(0, 12)}`;
+    return callWorkspaceRpc<RemoteWorkspaceStatusResult>(
+      nodeId,
+      { type: "workspace.status", reqId, cwd, ...(baseRef ? { baseRef } : {}) },
+      timeoutMs,
+    );
+  }
+
+  function workspaceDiff(
+    nodeId: string,
+    cwd: string,
+    baseRef?: string,
+    timeoutMs = 10_000,
+  ): Promise<RemoteWorkspaceDiffResult> {
+    const reqId = `ws_df_${randomUUID().slice(0, 12)}`;
+    return callWorkspaceRpc<RemoteWorkspaceDiffResult>(
+      nodeId,
+      { type: "workspace.diff", reqId, cwd, ...(baseRef ? { baseRef } : {}) },
+      timeoutMs,
+    );
+  }
+
+  function workspaceRemove(
+    nodeId: string,
+    cwd: string,
+    timeoutMs = 10_000,
+  ): Promise<{ removed: boolean; error?: string }> {
+    const reqId = `ws_rm_${randomUUID().slice(0, 12)}`;
+    return callWorkspaceRpc<{ removed: boolean; error?: string }>(
+      nodeId,
+      { type: "workspace.remove", reqId, cwd },
+      timeoutMs,
+    );
+  }
+
   function dispose(): void {
     for (const [nodeId] of [...connections.entries()]) {
       disconnectNode(nodeId, "hub shutting down");
@@ -997,6 +1160,9 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     resizeRemotePty,
     killRemotePty,
     inspectRemoteGit,
+    workspaceStatus,
+    workspaceDiff,
+    workspaceRemove,
     dispose,
   };
 }

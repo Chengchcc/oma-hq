@@ -369,7 +369,12 @@ describe("Wave 1 security regressions", () => {
   test("P2-8 & P2-9: project defaultBranch blocks '..' and push refuses non-allowlisted https host", () => {
     const projectSvc = createProjectService({
       port: {
-        createProject: (row) => ({ ...row, updatedAt: row.createdAt }),
+        createProject: (row) => ({
+          ...row,
+          nodeId: row.nodeId ?? "local",
+          localPath: row.localPath ?? null,
+          updatedAt: row.createdAt,
+        }),
         getProject: () => null,
         listProjects: () => [],
         updateProject: () => null,

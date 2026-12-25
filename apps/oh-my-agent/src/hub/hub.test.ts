@@ -284,4 +284,45 @@ describe("HubServer (ADR 0090 standalone Zero-DB relay)", () => {
       hub.stop();
     }
   });
+
+  test("tunnels /ws/ahp client sockets bidirectionally to Manager over /ws/manager", async () => {
+    const mgrKey = generateEd25519KeyPair("mgr-ahp");
+    const hub = new HubServer({
+      hubId: "hub-ahp-test",
+      port: 0,
+      managerPubKeys: [{ kid: mgrKey.kid, pubKey: mgrKey.pubKey }],
+    });
+    hub.start();
+
+    const mgr = connectFakeManager(hub.wsUrl, mgrKey, {
+      onFrame: (frame, send) => {
+        if (frame.type === "hub.ahp_frame") {
+          send({
+            type: "mgr.ahp_frame",
+            connId: frame.connId,
+            data: JSON.stringify({ pong: JSON.parse(frame.data) }),
+          });
+        }
+      },
+    });
+
+    try {
+      const ack = await mgr.ready;
+      expect(ack.accepted).toBe(true);
+
+      const ahpWs = new WebSocket(`${hub.wsUrl}/ws/ahp?ticket=t1`);
+      const gotReply = Promise.withResolvers<unknown>();
+      ahpWs.onopen = () => {
+        ahpWs.send(JSON.stringify({ hello: "ahp" }));
+      };
+      ahpWs.onmessage = (ev) => {
+        gotReply.resolve(JSON.parse(String(ev.data)));
+      };
+      expect(await gotReply.promise).toEqual({ pong: { hello: "ahp" } });
+      ahpWs.close();
+    } finally {
+      mgr.close();
+      hub.stop();
+    }
+  });
 });

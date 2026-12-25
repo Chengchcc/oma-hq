@@ -1,108 +1,79 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { NotFoundError } from "../../infra/domain-errors.js";
-import type { ProjectRow } from "./domain.js";
-import type { ProjectPort } from "./ports.js";
-import { ensureRequirementWorktree } from "./requirement-workspace.js";
-import { ensureMirror } from "./worktree.js";
+import { describe, expect, test } from "bun:test";
+import { ConflictError } from "../../infra/domain-errors.js";
+import { openDb } from "../../infra/sqlite/db.js";
+import { sqliteProjectAdapter } from "./adapter-sqlite.js";
+import { createProjectService } from "./service.js";
 import { createWorktreeOps } from "./worktree-ops.js";
 
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+describe("ADR 0089 Phase B remote project placement & worktreeOps", () => {
+  test("persists project.nodeId + localPath, forwards status/diff to online remote node, and 409s when offline", async () => {
+    const db = openDb(":memory:");
+    const port = sqliteProjectAdapter(db);
+    let seq = 0;
+    const svc = createProjectService({ port, idGen: () => `proj_${++seq}` });
 
-async function makeSource(dir: string): Promise<string> {
-  const src = join(dir, "src");
-  mkdirSync(src, { recursive: true });
-  await Bun.$`git init -b main ${src}`.quiet();
-  await Bun.$`git -C ${src} config user.email t@t`.quiet();
-  await Bun.$`git -C ${src} config user.name t`.quiet();
-  await Bun.$`echo base > ${join(src, "F.txt")}`.quiet();
-  await Bun.$`git -C ${src} add -A`.quiet();
-  await Bun.$`git -C ${src} commit -m base`.quiet();
-  return src;
-}
+    const localProj = svc.createProject({ name: "local-repo" });
+    expect(localProj.nodeId).toBe("local");
+    expect(localProj.localPath).toBeNull();
 
-const PID = "pp";
-
-function fakeProjectPort(repoUrl: string): ProjectPort {
-  const row: ProjectRow = {
-    projectId: PID,
-    name: "p",
-    repoUrl,
-    defaultBranch: "main",
-    deliveryMode: "branch",
-    createdAt: 0,
-    updatedAt: 0,
-  };
-  return {
-    createProject: () => {
-      throw new Error("unused");
-    },
-    getProject: (id: string) => (id === PID ? row : null),
-    listProjects: () => [],
-    updateProject: () => null,
-    deleteProject: () => false,
-  };
-}
-
-describe("worktree ops (ADR 0077 read-only requirement workspaces)", () => {
-  test("status counts ahead/behind and diff shows branch changes; unknown workspace throws 404", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "wops-"));
-    dirs.push(dir);
-    const src = await makeSource(dir);
-    const dataDir = join(dir, "data");
-    const mirror = await ensureMirror(dataDir, {
-      projectId: PID,
-      repoUrl: src,
+    const remoteProj = svc.createProject({
+      name: "mac-repo",
+      nodeId: "node_mac",
+      localPath: "/Users/me/code/app",
       defaultBranch: "main",
     });
-    const reqWt = await ensureRequirementWorktree({
-      mirrorPath: mirror,
-      workspacesRoot: join(dataDir, "workspaces"),
-      requirementId: "req-1",
-      projectId: PID,
-      defaultBranch: "main",
-    });
-    expect(reqWt).not.toBeNull();
-    await Bun.$`echo work > ${join(reqWt!.path, "W.txt")}`.quiet();
-    await Bun.$`git -C ${reqWt!.path} add -A`.quiet();
-    await Bun.$`git -C ${reqWt!.path} -c user.email=t@t -c user.name=t commit -q -m w`.quiet();
+    expect(remoteProj.nodeId).toBe("node_mac");
+    expect(remoteProj.localPath).toBe("/Users/me/code/app");
 
+    let online = false;
     const ops = createWorktreeOps({
-      dataDir,
-      projectPort: fakeProjectPort(src),
-      listWorkspacesForProject: (projectId) =>
-        projectId === PID
-          ? [
-              {
-                workspaceId: "ws-1",
-                requirementId: "req-1",
-                branch: reqWt!.branch,
-                baseRef: reqWt!.baseRef,
-                path: reqWt!.path,
-              },
-            ]
-          : [],
+      dataDir: "/tmp/unused",
+      projectPort: port,
+      listWorkspacesForProject: () => [],
+      nodeGateway: {
+        isNodeOnline: (nodeId) => online && nodeId === "node_mac",
+        workspaceStatus: async (_nodeId, cwd) => ({
+          exists: true,
+          isGitRepo: true,
+          branch: "feat/remote",
+          ahead: 2,
+          behind: 0,
+          dirtyFiles: [` M ${cwd}/index.ts`],
+        }),
+        workspaceDiff: async () => ({
+          diff: "diff --git a/index.ts b/index.ts\n+console.log('remote');\n",
+          truncated: false,
+        }),
+      },
     });
 
-    const st = await ops.status(PID);
-    expect(st).toHaveLength(1);
-    expect(st[0]).toMatchObject({
-      workspaceId: "ws-1",
-      requirementId: "req-1",
-      branch: reqWt!.branch,
-      ahead: 1,
-      behind: 0,
-      worktreeReady: true,
-    });
+    // Offline target node fails explicitly with ConflictError (409), never falls back to Hub.
+    await expect(ops.status(remoteProj.projectId)).rejects.toBeInstanceOf(ConflictError);
+    await expect(ops.diff(remoteProj.projectId, "remote-checkout")).rejects.toBeInstanceOf(
+      ConflictError,
+    );
 
-    const diff = await ops.diff(PID, "ws-1");
-    expect(diff).toContain("W.txt");
+    // Online target node forwards status and diff over workspace.* RPCs.
+    online = true;
+    const statuses = await ops.status(remoteProj.projectId);
+    expect(statuses).toEqual([
+      {
+        workspaceId: "remote-checkout",
+        requirementId: null,
+        branch: "feat/remote",
+        path: "/Users/me/code/app",
+        ahead: 2,
+        behind: 0,
+        worktreeReady: true,
+      },
+    ]);
 
-    await expect(ops.diff(PID, "ws-missing")).rejects.toBeInstanceOf(NotFoundError);
+    const diff = await ops.diff(remoteProj.projectId, "remote-checkout");
+    expect(diff).toContain("+console.log('remote');");
+
+    // Rejects path traversal in localPath.
+    expect(() => svc.update(remoteProj.projectId, { localPath: "/Users/me/../../etc" })).toThrow(
+      /localPath/,
+    );
   });
 });

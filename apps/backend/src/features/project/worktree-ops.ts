@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { NotFoundError } from "../../infra/domain-errors.js";
+import { ConflictError, NotFoundError } from "../../infra/domain-errors.js";
+import type { NodeGateway } from "../nodes/index.js";
 import type { ProjectPort } from "./ports.js";
 import { ensureMirror } from "./worktree.js";
 
@@ -34,6 +35,8 @@ export function createWorktreeOps(deps: {
   dataDir: string;
   projectPort: ProjectPort;
   listWorkspacesForProject: (projectId: string) => readonly ProjectWorkspaceRef[];
+  /** ADR 0089 D4: remote node gateway for projects placed on non-local nodes. */
+  nodeGateway?: Pick<NodeGateway, "isNodeOnline" | "workspaceStatus" | "workspaceDiff">;
 }): WorktreeOps {
   const projectOf = (projectId: string) => {
     const project = deps.projectPort.getProject(projectId);
@@ -68,6 +71,58 @@ export function createWorktreeOps(deps: {
 
   return {
     async status(projectId) {
+      const project = deps.projectPort.getProject(projectId);
+      if (project && project.nodeId !== "local") {
+        if (!deps.nodeGateway?.isNodeOnline(project.nodeId)) {
+          throw new ConflictError(`Target node "${project.nodeId}" is offline`);
+        }
+        const workspaces = deps.listWorkspacesForProject(projectId);
+        const targets: Array<{
+          workspaceId: string;
+          requirementId: string | null;
+          branch: string;
+          baseRef?: string;
+          path: string;
+        }> =
+          workspaces.length > 0
+            ? workspaces.map((ws) => ({
+                workspaceId: ws.workspaceId,
+                requirementId: ws.requirementId,
+                branch: ws.branch,
+                baseRef: ws.baseRef || project.defaultBranch || undefined,
+                path: ws.path,
+              }))
+            : project.localPath
+              ? [
+                  {
+                    workspaceId: "remote-checkout",
+                    requirementId: null,
+                    branch: project.defaultBranch ?? "HEAD",
+                    baseRef: project.defaultBranch ?? undefined,
+                    path: project.localPath,
+                  },
+                ]
+              : [];
+        const out: WorktreeStatus[] = [];
+        for (const target of targets) {
+          const res = await deps.nodeGateway.workspaceStatus(
+            project.nodeId,
+            target.path,
+            target.baseRef,
+          );
+          out.push({
+            workspaceId: target.workspaceId,
+            requirementId: target.requirementId,
+            branch: res.branch ?? target.branch,
+            path: target.path,
+            ahead: res.ahead ?? 0,
+            behind: res.behind ?? 0,
+            worktreeReady: res.exists && res.isGitRepo,
+          });
+        }
+        return out;
+      }
+
       const mirror = await mirrorOf(projectId);
       const defaultBase = await baseRef(projectId, mirror);
       const workspaces = deps.listWorkspacesForProject(projectId);
@@ -95,6 +150,25 @@ export function createWorktreeOps(deps: {
     },
 
     async diff(projectId, workspaceId) {
+      const project = deps.projectPort.getProject(projectId);
+      if (project && project.nodeId !== "local") {
+        if (!deps.nodeGateway?.isNodeOnline(project.nodeId)) {
+          throw new ConflictError(`Target node "${project.nodeId}" is offline`);
+        }
+        const ws = deps
+          .listWorkspacesForProject(projectId)
+          .find((row) => row.workspaceId === workspaceId);
+        const targetPath =
+          ws?.path ?? (workspaceId === "remote-checkout" ? project.localPath : null);
+        if (!targetPath) throw new NotFoundError("workspace", workspaceId);
+        const res = await deps.nodeGateway.workspaceDiff(
+          project.nodeId,
+          targetPath,
+          ws?.baseRef || project.defaultBranch || undefined,
+        );
+        return res.diff;
+      }
+
       const ws = deps
         .listWorkspacesForProject(projectId)
         .find((row) => row.workspaceId === workspaceId);

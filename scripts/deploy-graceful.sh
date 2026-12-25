@@ -17,6 +17,8 @@
 #   bash scripts/deploy-graceful.sh                       # build all + drain + restart all
 #   bash scripts/deploy-graceful.sh --skip-build          # drain + restart all (no rebuild)
 #   bash scripts/deploy-graceful.sh --only backend        # build + drain + restart backend only
+#   bash scripts/deploy-graceful.sh --only hub            # build oma + restart standalone hub only
+#   bash scripts/deploy-graceful.sh --only node           # build oma + restart local node only
 #   bash scripts/deploy-graceful.sh --only web            # atomic rebuild + restart web only
 #   bash scripts/deploy-graceful.sh --only lark-bot       # build + restart lark-bot only
 #   bash scripts/deploy-graceful.sh --timeout 600         # wait up to 10m for long turns
@@ -31,6 +33,7 @@ ONLY="all"
 TIMEOUT_SEC=300
 FORCE=0
 BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:3000}"
+HUB_URL="${HUB_URL:-http://127.0.0.1:3100}"
 WEB_URL="${WEB_URL:-http://127.0.0.1:3001}"
 
 while [ $# -gt 0 ]; do
@@ -48,8 +51,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$ONLY" in
-  all|backend|web|lark-bot) ;;
-  *) echo "deploy-graceful: --only must be all|backend|web|lark-bot (got $ONLY)" >&2; exit 2 ;;
+  all|backend|hub|node|web|lark-bot) ;;
+  *) echo "deploy-graceful: --only must be all|backend|hub|node|web|lark-bot (got $ONLY)" >&2; exit 2 ;;
 esac
 
 # Read BACKEND_AUTH_TOKEN from apps/backend/.env without sourcing untrusted shell lines.
@@ -78,17 +81,26 @@ cleanup() {
 trap cleanup EXIT
 
 do_backend=0
+do_hub=0
+do_node=0
 do_web=0
 do_lark=0
 case "$ONLY" in
   all) do_backend=1; do_web=1; do_lark=1 ;;
   backend) do_backend=1 ;;
+  hub) do_hub=1 ;;
+  node) do_node=1 ;;
   web) do_web=1 ;;
   lark-bot) do_lark=1 ;;
 esac
 
 # ─── Phase 1: Build BEFORE touching any live process ──────────
 if [ "$SKIP_BUILD" = "0" ]; then
+  if [ "$do_hub" = "1" ] || [ "$do_node" = "1" ]; then
+    echo "deploy-graceful: building packages/message + apps/oh-my-agent..."
+    (cd "$ROOT/packages/message" && bun run build)
+    (cd "$ROOT/apps/oh-my-agent" && bun run build)
+  fi
   if [ "$do_backend" = "1" ]; then
     echo "deploy-graceful: building apps/backend..."
     (cd "$ROOT/apps/backend" && bun run build)
@@ -164,6 +176,16 @@ if [ "$do_backend" = "1" ]; then
 fi
 
 # ─── Phase 3: Atomic Web swap & service restarts ──────────────
+if [ "$do_hub" = "1" ]; then
+  echo "deploy-graceful: restarting my-agent-team-hub..."
+  systemctl restart my-agent-team-hub
+fi
+
+if [ "$do_node" = "1" ]; then
+  echo "deploy-graceful: restarting my-agent-team-node..."
+  systemctl restart my-agent-team-node
+fi
+
 if [ "$do_backend" = "1" ]; then
   echo "deploy-graceful: restarting my-agent-team-backend..."
   DRAINED_ENTERED=0
@@ -196,6 +218,23 @@ if [ "$do_lark" = "1" ]; then
 fi
 
 # ─── Phase 4: Health verification ─────────────────────────────
+if [ "$do_hub" = "1" ]; then
+  for _ in $(seq 1 30); do
+    if curl -sf "$HUB_URL/health" >/dev/null 2>&1; then
+      echo "deploy-graceful: hub healthy ($HUB_URL/health)"
+      break
+    fi
+    sleep 1
+  done
+  curl -sf "$HUB_URL/health" >/dev/null
+fi
+
+if [ "$do_node" = "1" ]; then
+  sleep 2
+  systemctl is-active --quiet my-agent-team-node
+  echo "deploy-graceful: node active"
+fi
+
 if [ "$do_backend" = "1" ]; then
   for _ in $(seq 1 30); do
     if curl -sf "$BACKEND_URL/health" >/dev/null 2>&1; then

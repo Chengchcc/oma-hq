@@ -6,6 +6,8 @@ export interface CreateProjectRecord {
   repoUrl: string | null;
   defaultBranch: string | null;
   deliveryMode: ProjectDeliveryMode;
+  nodeId?: string;
+  localPath?: string | null;
   createdAt: number;
 }
 
@@ -14,6 +16,8 @@ export interface UpdateProjectRecord {
   repoUrl?: string | null;
   defaultBranch?: string | null;
   deliveryMode?: ProjectDeliveryMode;
+  nodeId?: string;
+  localPath?: string | null;
   updatedAt: number;
 }
 

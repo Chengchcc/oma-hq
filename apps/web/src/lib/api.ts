@@ -598,6 +598,7 @@ export const api = {
   createMcpServer: (body: {
     name: string;
     transport: "stdio" | "sse";
+    nodeId?: string;
     command?: string;
     args?: string[];
     env?: Record<string, string>;
@@ -614,6 +615,7 @@ export const api = {
     serverId: string,
     body: {
       name?: string;
+      nodeId?: string;
       command?: string;
       args?: string[];
       env?: Record<string, string>;

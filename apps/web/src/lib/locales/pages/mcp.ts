@@ -130,6 +130,10 @@ export const mcpZh: Record<string, string> = {
   Form: "表单",
   "Paste JSON": "粘贴 JSON",
   "Name *": "名称 *",
+  "Machine where this MCP server runs (stdio command or local SSE network).":
+    "该 MCP 服务器运行的机器（决定 stdio 命令与本地 SSE 网络所在主机）。",
+  Machine: "机器",
+  "Local Hub": "本机 Hub",
   "A connection needs a name.": "连接需要一个名称。",
   "Fixed when the connection was added.": "添加后不可更改。",
   "stdio · command": "stdio · 命令",

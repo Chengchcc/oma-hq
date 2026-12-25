@@ -8,6 +8,10 @@ export interface ProjectRow {
   repoUrl: string | null;
   defaultBranch: string | null;
   deliveryMode: ProjectDeliveryMode;
+  /** ADR 0089 D2: execution node owning this project ("local" or remote nodeId). */
+  nodeId: string;
+  /** ADR 0089 D2: optional path on the target node inside its allowed roots. */
+  localPath: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -17,6 +21,8 @@ export interface CreateProjectInput {
   repoUrl?: string | null;
   defaultBranch?: string | null;
   deliveryMode?: ProjectDeliveryMode;
+  nodeId?: string;
+  localPath?: string | null;
 }
 
 export interface UpdateProjectInput {
@@ -24,4 +30,6 @@ export interface UpdateProjectInput {
   repoUrl?: string | null;
   defaultBranch?: string | null;
   deliveryMode?: ProjectDeliveryMode;
+  nodeId?: string;
+  localPath?: string | null;
 }

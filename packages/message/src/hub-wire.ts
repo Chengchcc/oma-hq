@@ -70,7 +70,16 @@ export class NonceReplayGuard {
 
 export type SignableNodeFrame = Extract<
   NodeWireFrame,
-  { type: "acp.spawn" | "pty.open" | "git.inspect" | "skill.sync" }
+  {
+    type:
+      | "acp.spawn"
+      | "pty.open"
+      | "git.inspect"
+      | "skill.sync"
+      | "workspace.status"
+      | "workspace.diff"
+      | "workspace.remove";
+  }
 >;
 
 export interface HubTicketPayload {

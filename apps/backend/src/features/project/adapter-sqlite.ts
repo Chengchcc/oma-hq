@@ -19,6 +19,8 @@ export function sqliteProjectAdapter(db: Database): ProjectPort {
           repoUrl: input.repoUrl,
           defaultBranch: input.defaultBranch,
           deliveryMode: input.deliveryMode,
+          nodeId: input.nodeId?.trim() || "local",
+          localPath: input.localPath ?? null,
           createdAt: input.createdAt,
           updatedAt: input.createdAt,
         })
@@ -48,6 +50,8 @@ export function sqliteProjectAdapter(db: Database): ProjectPort {
       if (patch.repoUrl !== undefined) sets.repoUrl = patch.repoUrl;
       if (patch.defaultBranch !== undefined) sets.defaultBranch = patch.defaultBranch;
       if (patch.deliveryMode !== undefined) sets.deliveryMode = patch.deliveryMode;
+      if (patch.nodeId !== undefined) sets.nodeId = patch.nodeId.trim() || "local";
+      if (patch.localPath !== undefined) sets.localPath = patch.localPath;
 
       if (Object.keys(sets).length === 0) {
         return this.getProject(projectId);

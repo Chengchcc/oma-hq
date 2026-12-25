@@ -71,12 +71,19 @@ export function createProjectService(deps: ProjectServiceDeps) {
       repoUrl?: string | null;
       defaultBranch?: string | null;
       deliveryMode?: ProjectDeliveryMode;
+      nodeId?: string;
+      localPath?: string | null;
     }): ProjectRow {
       const name = input.name.trim();
       if (!name) throw new ValidationError("project name required");
       const repoUrl = input.repoUrl != null ? input.repoUrl.trim() : null;
       const defaultBranch = input.defaultBranch != null ? input.defaultBranch.trim() || null : null;
       const deliveryMode: ProjectDeliveryMode = input.deliveryMode ?? "branch";
+      const nodeId = input.nodeId?.trim() || "local";
+      const localPath = input.localPath != null ? input.localPath.trim() || null : null;
+      if (localPath && (localPath.startsWith("-") || localPath.includes(".."))) {
+        throw new ValidationError("localPath must not start with '-' or contain '..'");
+      }
       if (deliveryMode !== "branch" && deliveryMode !== "trunk") {
         throw new ValidationError("deliveryMode must be 'branch' or 'trunk'");
       }
@@ -88,6 +95,8 @@ export function createProjectService(deps: ProjectServiceDeps) {
           repoUrl,
           defaultBranch,
           deliveryMode,
+          nodeId,
+          localPath,
           createdAt: now(),
         });
       } catch (err) {
@@ -120,6 +129,8 @@ export function createProjectService(deps: ProjectServiceDeps) {
         repoUrl?: string | null;
         defaultBranch?: string | null;
         deliveryMode?: ProjectDeliveryMode;
+        nodeId?: string;
+        localPath?: string | null;
       },
     ): ProjectRow {
       if (patch.name !== undefined && !patch.name.trim()) {
@@ -131,6 +142,15 @@ export function createProjectService(deps: ProjectServiceDeps) {
         patch.deliveryMode !== "trunk"
       ) {
         throw new ValidationError("deliveryMode must be 'branch' or 'trunk'");
+      }
+      const localPath =
+        patch.localPath === undefined
+          ? undefined
+          : patch.localPath === null
+            ? null
+            : patch.localPath.trim() || null;
+      if (localPath && (localPath.startsWith("-") || localPath.includes(".."))) {
+        throw new ValidationError("localPath must not start with '-' or contain '..'");
       }
       const repoUrl =
         patch.repoUrl === undefined
@@ -151,6 +171,8 @@ export function createProjectService(deps: ProjectServiceDeps) {
           repoUrl,
           defaultBranch,
           ...(patch.deliveryMode !== undefined ? { deliveryMode: patch.deliveryMode } : {}),
+          ...(patch.nodeId !== undefined ? { nodeId: patch.nodeId.trim() || "local" } : {}),
+          ...(localPath !== undefined ? { localPath } : {}),
           updatedAt: now(),
         });
         if (!p) throw new ProjectNotFoundError(id);

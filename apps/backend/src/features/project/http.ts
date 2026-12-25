@@ -33,6 +33,8 @@ export function projectRoutes(svc: ProjectService, worktreeOps?: WorktreeOps) {
           repoUrl: t.Optional(t.String()),
           defaultBranch: t.Optional(t.String()),
           deliveryMode: t.Optional(t.Union([t.Literal("branch"), t.Literal("trunk")])),
+          nodeId: t.Optional(t.String({ minLength: 1 })),
+          localPath: t.Optional(t.String()),
         }),
       },
     )
@@ -70,6 +72,8 @@ export function projectRoutes(svc: ProjectService, worktreeOps?: WorktreeOps) {
           repoUrl: t.Optional(t.Union([t.String(), t.Null()])),
           defaultBranch: t.Optional(t.Union([t.String(), t.Null()])),
           deliveryMode: t.Optional(t.Union([t.Literal("branch"), t.Literal("trunk")])),
+          nodeId: t.Optional(t.String({ minLength: 1 })),
+          localPath: t.Optional(t.Union([t.String(), t.Null()])),
         }),
       },
     )
@@ -82,6 +86,9 @@ export function projectRoutes(svc: ProjectService, worktreeOps?: WorktreeOps) {
       } catch (err) {
         if (err instanceof ProjectNotFoundError) {
           return Response.json({ error: err.message }, { status: 404 });
+        }
+        if (err instanceof ConflictError) {
+          return Response.json({ error: err.message }, { status: 409 });
         }
         if (err instanceof Error && err.message.includes("has no repoUrl")) {
           return Response.json({ error: err.message }, { status: 409 });
@@ -100,6 +107,9 @@ export function projectRoutes(svc: ProjectService, worktreeOps?: WorktreeOps) {
         } catch (err) {
           if (err instanceof ProjectNotFoundError || err instanceof NotFoundError) {
             return Response.json({ error: err.message }, { status: 404 });
+          }
+          if (err instanceof ConflictError) {
+            return Response.json({ error: err.message }, { status: 409 });
           }
           if (err instanceof InfraValidationError || err instanceof ValidationError) {
             return Response.json({ error: err.message }, { status: 400 });

@@ -3,6 +3,8 @@ import { hostname } from "node:os";
 import { resolve } from "node:path";
 import {
   type Ed25519PublicKeyEntry,
+  formatNodeRootSpec,
+  parseNodeRootSpec,
   parseNodeWireFrame,
   serializeNodeWireFrame,
 } from "@chengchenccc/message";
@@ -109,7 +111,8 @@ function parseFlagValues(argv: readonly string[]): {
       const n = Number(argv[++i]!);
       if (Number.isFinite(n) && n > 0) maxRuns = Math.floor(n);
     } else if (arg === "--root" && argv[i + 1]) {
-      roots.push(resolve(argv[++i]!));
+      const spec = parseNodeRootSpec(argv[++i]!);
+      roots.push(formatNodeRootSpec({ path: resolve(spec.path), mode: spec.mode }));
     } else if (!arg.startsWith("-") && !subcommand) {
       subcommand = arg;
     }

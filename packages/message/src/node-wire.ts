@@ -70,6 +70,29 @@ export interface NodeCommandSignature {
   sig: string;
 }
 
+export type NodeRootMode = "ro" | "rw";
+
+export interface NodeRootSpec {
+  path: string;
+  mode: NodeRootMode;
+}
+
+/** Parse a root specification string (`/Users/me/code`, `/srv/docs:ro`, `/Users/me/code:rw`). */
+export function parseNodeRootSpec(raw: string): NodeRootSpec {
+  const trimmed = raw.trim();
+  if (trimmed.endsWith(":ro")) {
+    return { path: trimmed.slice(0, -3), mode: "ro" };
+  }
+  if (trimmed.endsWith(":rw")) {
+    return { path: trimmed.slice(0, -3), mode: "rw" };
+  }
+  return { path: trimmed, mode: "rw" };
+}
+
+export function formatNodeRootSpec(spec: NodeRootSpec): string {
+  return spec.mode === "ro" ? `${spec.path}:ro` : spec.path;
+}
+
 export interface SkillSyncFile {
   /** POSIX relative path inside the synced skill bundle root. */
   relativePath: string;
@@ -83,6 +106,9 @@ export const SIGNED_NODE_FRAME_TYPES = new Set([
   "pty.open",
   "git.inspect",
   "skill.sync",
+  "workspace.status",
+  "workspace.diff",
+  "workspace.remove",
 ] as const);
 
 export interface NodePtySessionSummary {
@@ -205,6 +231,50 @@ export type NodeWireFrame =
       error?: string;
     }
   | {
+      type: "workspace.status";
+      reqId: string;
+      cwd: string;
+      baseRef?: string;
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "workspace.status_res";
+      reqId: string;
+      exists: boolean;
+      isGitRepo: boolean;
+      branch?: string;
+      ahead?: number;
+      behind?: number;
+      dirtyFiles?: string[];
+      error?: string;
+    }
+  | {
+      type: "workspace.diff";
+      reqId: string;
+      cwd: string;
+      baseRef?: string;
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "workspace.diff_res";
+      reqId: string;
+      diff?: string;
+      truncated?: boolean;
+      error?: string;
+    }
+  | {
+      type: "workspace.remove";
+      reqId: string;
+      cwd: string;
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "workspace.remove_res";
+      reqId: string;
+      removed: boolean;
+      error?: string;
+    }
+  | {
       type: "git.inspect_res";
       reqId: string;
       isGitRepo: boolean;
@@ -278,6 +348,12 @@ const VALID_FRAME_TYPES = new Set<NodeWireFrame["type"]>([
   "git.inspect_res",
   "skill.sync",
   "skill.sync_res",
+  "workspace.status",
+  "workspace.status_res",
+  "workspace.diff",
+  "workspace.diff_res",
+  "workspace.remove",
+  "workspace.remove_res",
   "mcp.http_req",
   "mcp.http_res",
   "mcp.http_chunk",

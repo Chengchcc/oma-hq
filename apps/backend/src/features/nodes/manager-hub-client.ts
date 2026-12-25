@@ -35,6 +35,11 @@ export interface ManagerHubClientOptions {
   nodeGateway: NodeGateway;
   /** Optional local Elysia/Fetch handler for tunneled `/api/*` requests when Manager is behind NAT. */
   handleHttpRequest?: (req: Request) => Promise<Response> | Response;
+  /** ADR 0090 Phase 3: open an AHP live stream bridged over `/ws/manager` (`hub.ahp_*`). */
+  openAhpTunnel?: (
+    query: string,
+    send: (frame: string) => void,
+  ) => { handle(frame: string): void; close(): void } | null;
   onStatusChange?: (connected: boolean, hubId?: string, detail?: string) => void;
   reconnectBaseMs?: number;
 }
@@ -65,6 +70,7 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
   /** Virtual `NodeSocketLike` per node currently attached via Hub. */
   const virtualSockets = new Map<string, NodeSocketLike>();
   const activeHttpStreams = new Map<string, AbortController>();
+  const ahpTunnels = new Map<string, { handle(frame: string): void; close(): void }>();
 
   const sendFrame = (frame: HubWireFrame): boolean => {
     if (!transport) return false;
@@ -294,6 +300,43 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
         })();
         return;
       }
+      case "hub.ahp_open": {
+        if (!opts.openAhpTunnel) {
+          sendFrame({
+            type: "mgr.ahp_close",
+            connId: frame.connId,
+            code: 4001,
+            reason: "AHP tunnel not configured",
+          });
+          return;
+        }
+        const conn = opts.openAhpTunnel(frame.query, (data) => {
+          sendFrame({ type: "mgr.ahp_frame", connId: frame.connId, data });
+        });
+        if (!conn) {
+          sendFrame({
+            type: "mgr.ahp_close",
+            connId: frame.connId,
+            code: 4001,
+            reason: "invalid ticket",
+          });
+          return;
+        }
+        ahpTunnels.set(frame.connId, conn);
+        return;
+      }
+      case "hub.ahp_frame": {
+        ahpTunnels.get(frame.connId)?.handle(frame.data);
+        return;
+      }
+      case "hub.ahp_close": {
+        const conn = ahpTunnels.get(frame.connId);
+        if (conn) {
+          ahpTunnels.delete(frame.connId);
+          conn.close();
+        }
+        return;
+      }
       default:
         return;
     }
@@ -314,6 +357,10 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
     const wasConnected = connected;
     connected = false;
     transport = null;
+    for (const [id, conn] of ahpTunnels) {
+      ahpTunnels.delete(id);
+      conn.close();
+    }
     detachAllVirtualNodes(reason);
     if (wasConnected) opts.onStatusChange?.(false, currentHubId ?? undefined, reason);
     scheduleReconnect();
@@ -409,6 +456,10 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
       }
       for (const ctrl of activeHttpStreams.values()) ctrl.abort();
       activeHttpStreams.clear();
+      for (const [id, conn] of ahpTunnels) {
+        ahpTunnels.delete(id);
+        conn.close();
+      }
       detachAllVirtualNodes("manager stopping");
       transport?.close();
       transport = null;

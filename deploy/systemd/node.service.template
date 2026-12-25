@@ -1,0 +1,19 @@
+[Unit]
+Description=@UNIT_PREFIX@ execution Node daemon (ADR 0088/0090 harness-agnostic PTY + ACP host)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@RUN_USER@
+WorkingDirectory=@REPO_DIR@
+Environment=HOME=@RUN_HOME@
+Environment=PATH=@BUN_DIR@:/usr/local/bin:/usr/bin:/bin
+ExecStart=@BUN_BIN@ @REPO_DIR@/apps/oh-my-agent/src/cli.ts node up --root @NODE_ROOTS@
+Restart=always
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

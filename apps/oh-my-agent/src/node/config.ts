@@ -1,7 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve, sep } from "node:path";
-import type { Ed25519PublicKeyEntry } from "@chengchenccc/message";
+import {
+  type Ed25519PublicKeyEntry,
+  type NodeRootMode,
+  parseNodeRootSpec,
+} from "@chengchenccc/message";
 
 export interface NodePaths {
   dir: string;
@@ -92,21 +96,56 @@ function canonicalizePath(target: string): string {
   }
 }
 
+export type PathAccessResult =
+  | { allowed: true; mode: NodeRootMode }
+  | { allowed: false; reason: "outside_roots" | "read_only_root" };
+
+/**
+ * ADR 0089 D9: Check whether `cwd` is allowed by the Node's configured `roots`
+ * allowlist under the requested access mode (`ro` or `rw`).
+ *
+ * - Empty `roots` allows any existing directory as `rw` (explicit opt-out / local mode).
+ * - When nested roots exist (e.g. `/srv:rw` and `/srv/secrets:ro`), the most-specific
+ *   (longest canonical path) matching root wins.
+ * - Write operations (`requiredMode = "rw"`) hitting an `:ro` root are explicitly denied
+ *   with `read_only_root` (403 semantics).
+ */
+export function checkPathAccess(
+  cwd: string,
+  roots: readonly string[],
+  requiredMode: NodeRootMode = "ro",
+): PathAccessResult {
+  if (roots.length === 0) return { allowed: true, mode: "rw" };
+  const target = canonicalizePath(cwd);
+  let bestMatch: { baseLen: number; mode: NodeRootMode } | null = null;
+  for (const rawRoot of roots) {
+    const spec = parseNodeRootSpec(rawRoot);
+    if (!spec.path) continue;
+    const base = canonicalizePath(spec.path);
+    const prefix = base.endsWith(sep) ? base : `${base}${sep}`;
+    if (target === base || target.startsWith(prefix)) {
+      if (!bestMatch || base.length > bestMatch.baseLen) {
+        bestMatch = { baseLen: base.length, mode: spec.mode };
+      }
+    }
+  }
+  if (!bestMatch) return { allowed: false, reason: "outside_roots" };
+  if (requiredMode === "rw" && bestMatch.mode === "ro") {
+    return { allowed: false, reason: "read_only_root" };
+  }
+  return { allowed: true, mode: bestMatch.mode };
+}
+
 /**
  * Check whether `cwd` is allowed by the Node's configured `roots` allowlist.
  * Empty `roots` allows any existing directory (explicit opt-out / local mode).
  */
-export function isPathAllowed(cwd: string, roots: readonly string[]): boolean {
-  if (roots.length === 0) return true;
-  const target = canonicalizePath(cwd);
-  for (const root of roots) {
-    if (!root.trim()) continue;
-    const base = canonicalizePath(root);
-    if (target === base || target.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)) {
-      return true;
-    }
-  }
-  return false;
+export function isPathAllowed(
+  cwd: string,
+  roots: readonly string[],
+  requiredMode: NodeRootMode = "ro",
+): boolean {
+  return checkPathAccess(cwd, roots, requiredMode).allowed;
 }
 
 export function normalizeHubWsUrl(hubUrl: string, nodeId: string, token: string): string {

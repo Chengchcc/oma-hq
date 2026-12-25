@@ -15,6 +15,7 @@ export interface ConnectionTest {
  *  replaces every stored value of it, and leaving it out keeps what is stored. */
 export interface ServerSettings {
   name: string;
+  nodeId?: string;
   command?: string;
   args?: string[];
   env?: Record<string, string>;

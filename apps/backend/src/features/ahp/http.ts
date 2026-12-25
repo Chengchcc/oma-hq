@@ -52,7 +52,20 @@ export function createAhpHost(opts: AhpHostOptions) {
       },
     });
 
-  return { server, routes };
+  /** ADR 0090 Phase 3: open an AHP connection bridged over Hub `/ws/manager`
+   *  (`hub.ahp_open` / `hub.ahp_frame` / `mgr.ahp_frame`) using the same
+   *  one-time ticket registry as direct `/ws/ahp` upgrades. */
+  const openTunnelConnection = (
+    query: string,
+    send: (frame: string) => void,
+  ): { handle(frame: string): void; close(): void } | null => {
+    const params = new URLSearchParams(query.startsWith("?") ? query.slice(1) : query);
+    const ticket = params.get("ticket");
+    if (!ticket || !tickets.consume(ticket)) return null;
+    return server.createConnection(send);
+  };
+
+  return { server, routes, openTunnelConnection };
 }
 
 /** The host's concrete type (Elysia's generics reject widening to `Elysia`). */

@@ -228,6 +228,10 @@ export const project = sqliteTable(
     /** ADR 0076 extension: "branch" pushes agent/<runId> for PR review (default);
      *  "trunk" fast-forwards <defaultBranch> directly for single-stream doc/novel repos. */
     deliveryMode: text("delivery_mode").notNull().default("branch"),
+    /** ADR 0089 D2: execution node owning this project's repository/worktrees ("local" or remote nodeId). */
+    nodeId: text("node_id").notNull().default("local"),
+    /** ADR 0089 D2: path on the target node (within its allowed roots) when bound to an existing checkout. */
+    localPath: text("local_path"),
     createdAt: integer({ mode: "number" }).notNull(),
     updatedAt: integer({ mode: "number" }).notNull(),
   },

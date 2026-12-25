@@ -18,6 +18,7 @@ import { verifyNodeFrame } from "@chengchenccc/message/node";
 import { omaVersion } from "../version.js";
 import { AcpHost } from "./acp-host.js";
 import {
+  checkPathAccess,
   ensureNodeDir,
   isPathAllowed,
   type NodeLinkConfig,
@@ -215,6 +216,26 @@ export class NodeDaemon {
         error: verdict.reason,
       });
       reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "workspace.status") {
+      reply({
+        type: "workspace.status_res",
+        reqId: frame.reqId,
+        exists: false,
+        isGitRepo: false,
+        error: verdict.reason,
+      });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "workspace.diff") {
+      reply({ type: "workspace.diff_res", reqId: frame.reqId, error: verdict.reason });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "workspace.remove") {
+      reply({
+        type: "workspace.remove_res",
+        reqId: frame.reqId,
+        removed: false,
+        error: verdict.reason,
+      });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
     }
     return false;
   }
@@ -409,6 +430,21 @@ export class NodeDaemon {
           this.handleSkillSync(frame, reply);
           return;
         }
+        case "workspace.status": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          void this.handleWorkspaceStatus(frame, reply);
+          return;
+        }
+        case "workspace.diff": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          void this.handleWorkspaceDiff(frame, reply);
+          return;
+        }
+        case "workspace.remove": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          void this.handleWorkspaceRemove(frame, reply);
+          return;
+        }
         default:
           return;
       }
@@ -597,6 +633,164 @@ export class NodeDaemon {
     return `http://127.0.0.1:${this.mcpServer.port}`;
   }
 
+  private async runGitCmd(cwd: string, args: string[]) {
+    const proc = Bun.spawn(["git", ...args], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    return { stdout, exitCode };
+  }
+
+  /** ADR 0089 D8/D9: read-only workspace status (`ro` and `rw` roots allowed). */
+  private async handleWorkspaceStatus(
+    frame: Extract<NodeWireFrame, { type: "workspace.status" }>,
+    reply: FrameSender,
+  ): Promise<void> {
+    const access = checkPathAccess(frame.cwd, this.roots, "ro");
+    if (!access.allowed) {
+      reply({
+        type: "workspace.status_res",
+        reqId: frame.reqId,
+        exists: false,
+        isGitRepo: false,
+        error: `Directory is outside node allowed roots: ${frame.cwd}`,
+      });
+      return;
+    }
+    if (!existsSync(frame.cwd)) {
+      reply({ type: "workspace.status_res", reqId: frame.reqId, exists: false, isGitRepo: false });
+      return;
+    }
+    try {
+      const inside = await this.runGitCmd(frame.cwd, ["rev-parse", "--is-inside-work-tree"]);
+      if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") {
+        reply({ type: "workspace.status_res", reqId: frame.reqId, exists: true, isGitRepo: false });
+        return;
+      }
+      const [branchRes, statusRes] = await Promise.all([
+        this.runGitCmd(frame.cwd, ["rev-parse", "--abbrev-ref", "HEAD"]),
+        this.runGitCmd(frame.cwd, ["status", "--porcelain"]),
+      ]);
+      const branch = branchRes.exitCode === 0 ? branchRes.stdout.trim() : "HEAD";
+      const dirtyFiles = statusRes.stdout
+        .split("\n")
+        .map((l) => l.trimEnd())
+        .filter((l) => l.length > 0);
+      let ahead = 0;
+      let behind = 0;
+      if (frame.baseRef) {
+        const rev = await this.runGitCmd(frame.cwd, [
+          "rev-list",
+          "--left-right",
+          "--count",
+          `${frame.baseRef}...HEAD`,
+        ]);
+        if (rev.exitCode === 0) {
+          const [b, a] = rev.stdout.trim().split(/\s+/).map(Number);
+          behind = Number.isFinite(b) ? b! : 0;
+          ahead = Number.isFinite(a) ? a! : 0;
+        }
+      }
+      reply({
+        type: "workspace.status_res",
+        reqId: frame.reqId,
+        exists: true,
+        isGitRepo: true,
+        branch,
+        ahead,
+        behind,
+        dirtyFiles,
+      });
+    } catch (err) {
+      reply({
+        type: "workspace.status_res",
+        reqId: frame.reqId,
+        exists: true,
+        isGitRepo: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** ADR 0089 D8/D9: read-only workspace diff (`ro` and `rw` roots allowed). */
+  private async handleWorkspaceDiff(
+    frame: Extract<NodeWireFrame, { type: "workspace.diff" }>,
+    reply: FrameSender,
+  ): Promise<void> {
+    const access = checkPathAccess(frame.cwd, this.roots, "ro");
+    if (!access.allowed) {
+      reply({
+        type: "workspace.diff_res",
+        reqId: frame.reqId,
+        error: `Directory is outside node allowed roots: ${frame.cwd}`,
+      });
+      return;
+    }
+    if (!existsSync(frame.cwd)) {
+      reply({
+        type: "workspace.diff_res",
+        reqId: frame.reqId,
+        error: `Directory does not exist: ${frame.cwd}`,
+      });
+      return;
+    }
+    try {
+      const diffArgs = frame.baseRef ? ["diff", `${frame.baseRef}...HEAD`] : ["diff", "HEAD"];
+      const res = await this.runGitCmd(frame.cwd, diffArgs);
+      const rawDiff =
+        res.exitCode === 0 ? res.stdout : (await this.runGitCmd(frame.cwd, ["diff"])).stdout;
+      const MAX_DIFF_CHARS = 180_000;
+      const truncated = rawDiff.length > MAX_DIFF_CHARS;
+      reply({
+        type: "workspace.diff_res",
+        reqId: frame.reqId,
+        diff: truncated ? rawDiff.slice(0, MAX_DIFF_CHARS) : rawDiff,
+        truncated,
+      });
+    } catch (err) {
+      reply({
+        type: "workspace.diff_res",
+        reqId: frame.reqId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** ADR 0089 D8/D9: remove a workspace directory (write op — strictly requires `:rw` root!). */
+  private async handleWorkspaceRemove(
+    frame: Extract<NodeWireFrame, { type: "workspace.remove" }>,
+    reply: FrameSender,
+  ): Promise<void> {
+    const access = checkPathAccess(frame.cwd, this.roots, "rw");
+    if (!access.allowed) {
+      const code = access.reason === "read_only_root" ? "READ_ONLY_ROOT" : "OUTSIDE_ROOTS";
+      const message =
+        access.reason === "read_only_root"
+          ? `Workspace removal denied: ${frame.cwd} is inside a read-only (:ro) root`
+          : `Directory is outside node allowed roots: ${frame.cwd}`;
+      reply({ type: "workspace.remove_res", reqId: frame.reqId, removed: false, error: message });
+      reply({ type: "node.error", code, message });
+      return;
+    }
+    try {
+      if (!existsSync(frame.cwd)) {
+        reply({ type: "workspace.remove_res", reqId: frame.reqId, removed: false });
+        return;
+      }
+      rmSync(frame.cwd, { recursive: true, force: true });
+      reply({ type: "workspace.remove_res", reqId: frame.reqId, removed: true });
+    } catch (err) {
+      reply({
+        type: "workspace.remove_res",
+        reqId: frame.reqId,
+        removed: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   /** ADR 0089 D6: materialize Hub skill bundle into `<nodeDir>/skill-cache/<bundleId>/<hash>`
    *  with content-hash deduplication and strict relative-path traversal checks. */
   private handleSkillSync(
@@ -685,7 +879,7 @@ export class NodeDaemon {
     sseUrl?: string,
     extraServers?: Readonly<Record<string, Record<string, unknown>>>,
   ): void {
-    if (!isPathAllowed(cwd, this.roots) || !existsSync(cwd)) return;
+    if (!isPathAllowed(cwd, this.roots, "rw") || !existsSync(cwd)) return;
     const mcpPath = join(cwd, ".mcp.json");
     let existing: { mcpServers?: Record<string, unknown>; [k: string]: unknown } = {};
     if (existsSync(mcpPath)) {
@@ -724,7 +918,7 @@ export class NodeDaemon {
   /** Write `<cwd>/.oma/product-tools.json` so a remote `oma --mode acp` child
    *  discovers Hub product tools over the local loopback SSE MCP proxy. */
   injectRemoteProductToolsManifest(cwd: string, manifest: readonly unknown[]): void {
-    if (!isPathAllowed(cwd, this.roots) || !existsSync(cwd)) return;
+    if (!isPathAllowed(cwd, this.roots, "rw") || !existsSync(cwd)) return;
     const omaDir = join(cwd, ".oma");
     mkdirSync(omaDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(omaDir, "product-tools.json"), `${JSON.stringify(manifest, null, 2)}\n`, {

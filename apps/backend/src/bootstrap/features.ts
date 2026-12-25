@@ -129,6 +129,12 @@ export async function installFeatures(services: BackendServices): Promise<Instal
   });
   const localNodeBridge = startLocalNodeUdsBridge(nodeGateway);
   let hubHttpHandler: ((req: Request) => Promise<Response> | Response) | null = null;
+  let hubAhpHandler:
+    | ((
+        query: string,
+        send: (frame: string) => void,
+      ) => { handle(frame: string): void; close(): void } | null)
+    | null = null;
   let managerHubClient: ManagerHubClient | null = null;
   if (config.hubSocketPath || config.hubWsUrl) {
     managerHubClient = startManagerHubClient({
@@ -141,6 +147,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
         hubHttpHandler
           ? hubHttpHandler(req)
           : new Response("Manager HTTP handler not ready", { status: 503 }),
+      openAhpTunnel: (query, send) => (hubAhpHandler ? hubAhpHandler(query, send) : null),
     });
   }
 
@@ -300,6 +307,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     opsStore: services.opsStore,
     peekWorkspaceFor,
   });
+  hubAhpHandler = ahpHost.openTunnelConnection;
 
   // ─── 5. Agent Runs, Conversations, Product Tools & Execution ─
   const agentRunService = wireAgentRunService({

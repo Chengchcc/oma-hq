@@ -202,4 +202,113 @@ describe("ManagerHubClient (ADR 0090 outbound control link)", () => {
       udsServer.stop(true);
     }
   });
+
+  test("bridges /ws/ahp frames bidirectionally over /ws/manager and closes on invalid ticket", async () => {
+    const dir = makeTempDir();
+    const sockPath = join(dir, "ahp-manager.sock");
+    const keys = loadOrCreateManagerKeys(dir);
+    const db = openDb(":memory:");
+    const nodeSvc = createNodeService(db, { managerPubKeys: () => keys.publicKeys() });
+    const nodeGateway = createNodeGateway(nodeSvc, { managerKeyPair: keys.activeKeyPair() });
+
+    const managerConnected = Promise.withResolvers<void>();
+    const ahpOut = Promise.withResolvers<Extract<HubWireFrame, { type: "mgr.ahp_frame" }>>();
+    const ahpClosed = Promise.withResolvers<Extract<HubWireFrame, { type: "mgr.ahp_close" }>>();
+    const hubRef: { send: ((f: HubWireFrame) => void) | null } = { send: null };
+    const challenge = "ahp-test-challenge";
+
+    const udsServer = Bun.listen({
+      unix: sockPath,
+      socket: {
+        open(socket) {
+          hubRef.send = (f) => {
+            socket.write(`${serializeHubWireFrame(f)}\n`);
+          };
+          hubRef.send({
+            type: "hub.challenge",
+            challenge,
+            hubId: "hub-ahp",
+            protocolVersion: HUB_PROTOCOL_VERSION,
+          });
+        },
+        data(_socket, chunk) {
+          for (const line of new TextDecoder().decode(chunk).split("\n").filter(Boolean)) {
+            const frame = parseHubWireFrame(line);
+            if (!frame) continue;
+            if (frame.type === "mgr.hello") {
+              hubRef.send?.({
+                type: "hub.hello_ack",
+                accepted: true,
+                hubId: "hub-ahp",
+                protocolVersion: HUB_PROTOCOL_VERSION,
+                onlineNodes: [],
+                activePtySessions: [],
+              });
+              managerConnected.resolve();
+            } else if (frame.type === "mgr.ahp_frame") {
+              ahpOut.resolve(frame);
+            } else if (frame.type === "mgr.ahp_close") {
+              ahpClosed.resolve(frame);
+            }
+          }
+        },
+      },
+    });
+
+    const closedIds: string[] = [];
+    const client = startManagerHubClient({
+      socketPath: sockPath,
+      keyPair: keys.activeKeyPair(),
+      nodeSvc,
+      nodeGateway,
+      openAhpTunnel: (query, send) => {
+        const ticket = new URLSearchParams(query.replace(/^\?/, "")).get("ticket");
+        if (ticket !== "good-ticket") return null;
+        return {
+          handle(raw) {
+            send(JSON.stringify({ echo: JSON.parse(raw) }));
+          },
+          close() {
+            closedIds.push("closed");
+          },
+        };
+      },
+      reconnectBaseMs: 50,
+    });
+
+    try {
+      await managerConnected.promise;
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Bad ticket closes immediately with 4001.
+      hubRef.send?.({ type: "hub.ahp_open", connId: "c-bad", query: "?ticket=wrong", headers: {} });
+      const badClose = await ahpClosed.promise;
+      expect(badClose.connId).toBe("c-bad");
+      expect(badClose.code).toBe(4001);
+
+      // Good ticket accepts frames and relays outbound AHP messages.
+      hubRef.send?.({
+        type: "hub.ahp_open",
+        connId: "c-good",
+        query: "?ticket=good-ticket",
+        headers: {},
+      });
+      hubRef.send?.({
+        type: "hub.ahp_frame",
+        connId: "c-good",
+        data: JSON.stringify({ op: "subscribe" }),
+      });
+      const reply = await ahpOut.promise;
+      expect(reply.connId).toBe("c-good");
+      expect(JSON.parse(reply.data)).toEqual({ echo: { op: "subscribe" } });
+
+      hubRef.send?.({ type: "hub.ahp_close", connId: "c-good" });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(closedIds).toEqual(["closed"]);
+    } finally {
+      client.stop();
+      nodeGateway.dispose();
+      udsServer.stop(true);
+    }
+  });
 });

@@ -1,0 +1,21 @@
+[Unit]
+Description=@UNIT_PREFIX@ edge Hub relay (ADR 0090 Zero-DB gateway)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@RUN_USER@
+WorkingDirectory=@REPO_DIR@
+Environment=HOME=@RUN_HOME@
+Environment=PATH=@BUN_DIR@:/usr/local/bin:/usr/bin:/bin
+# Public keys ONLY — Manager keeps its Ed25519 private key in its own dataDir.
+ExecStart=@BUN_BIN@ @REPO_DIR@/apps/oh-my-agent/src/cli.ts hub up --host @HUB_HOST@ --port @HUB_PORT@ --hub-id @HUB_ID@ --socket @HUB_SOCKET@ --manager-pubkeys-file @MANAGER_PUBKEYS_FILE@
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+KillMode=control-group
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

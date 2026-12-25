@@ -1,6 +1,6 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plug, Plus } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
@@ -70,6 +70,7 @@ import type {
   ToolCatalog,
   ToolParameter,
 } from "@/features/mcp/tool-catalog";
+import { nodesQuery } from "@/features/nodes/queries";
 import type { AgentRow } from "@/lib/api";
 import { t } from "@/lib/i18n";
 
@@ -199,6 +200,9 @@ function ServerCard({
           state={t("{count} bound", { count: bound })}
           tone={bound > 0 ? "ok" : "muted"}
         />
+        {server.nodeId && server.nodeId !== "local" && (
+          <Fact name="Machine" state={server.nodeId} tone="ok" />
+        )}
         {runtimeFact()}
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
@@ -781,6 +785,8 @@ function ServerFormSheet({
 }) {
   const create = useCreateMcpServer();
   const update = useUpdateMcpServer();
+  const nodesRes = useQuery(nodesQuery());
+  const machines = nodesRes.data?.nodes ?? [];
   const initial = server === null ? EMPTY_FORM : formFromServer(server);
   const [text, setText] = useState<ServerForm>(initial);
   const [tab, setTab] = useState<FormTab>("form");
@@ -903,6 +909,37 @@ function ServerFormSheet({
           <div className="space-y-4">
             <Field label={t("Name *")}>
               <Input value={text.name} onChange={(e) => set("name", e.target.value)} />
+            </Field>
+            <Field
+              label={t("Execution machine")}
+              hint={t("Machine where this MCP server runs (stdio command or local SSE network).")}
+            >
+              <Select
+                value={text.nodeId || "local"}
+                onValueChange={(value) => set("nodeId", value || "local")}
+              >
+                <SelectTrigger className="w-full" aria-label={t("Execution machine")}>
+                  <SelectValue
+                    render={() => {
+                      const picked = machines.find((n) => n.nodeId === (text.nodeId || "local"));
+                      if (picked) return picked.name;
+                      return (text.nodeId || "local") === "local"
+                        ? t("Local Hub")
+                        : text.nodeId || "local";
+                    }}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="local">{t("Local Hub")}</SelectItem>
+                  {machines
+                    .filter((n) => n.nodeId !== "local")
+                    .map((n) => (
+                      <SelectItem key={n.nodeId} value={n.nodeId}>
+                        {n.name} ({n.status})
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
             </Field>
             <Field
               label={t("Transport")}

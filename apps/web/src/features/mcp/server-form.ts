@@ -7,6 +7,7 @@ import type { McpCatalogRow } from "./queries";
 export interface ServerForm {
   name: string;
   transport: "stdio" | "sse";
+  nodeId: string;
   command: string;
   args: string;
   env: string;
@@ -19,6 +20,7 @@ export interface ServerForm {
 export const EMPTY_FORM: ServerForm = {
   name: "",
   transport: "stdio",
+  nodeId: "local",
   command: "",
   args: "",
   env: "",
@@ -29,12 +31,18 @@ export const EMPTY_FORM: ServerForm = {
 
 /** The fields a form is prefilled from. Secrets are deliberately not part of this type, so a
  *  form cannot be built from them. */
-export type ServerSource = Pick<McpCatalogRow, "name" | "transport" | "command" | "args" | "url">;
+export type ServerSource = Pick<
+  McpCatalogRow,
+  "name" | "transport" | "command" | "args" | "url"
+> & {
+  nodeId?: string;
+};
 
 export function formFromServer(server: ServerSource): ServerForm {
   return {
     name: server.name,
     transport: server.transport,
+    nodeId: server.nodeId || "local",
     command: server.command ?? "",
     args: (server.args ?? []).join(" "),
     env: "",
@@ -91,7 +99,10 @@ export function updateSettingsFrom(
 ): { ok: true; settings: ServerSettings } | { ok: false } {
   const secrets = secretsToSave(form);
   if (!secrets.ok) return { ok: false };
-  const settings: ServerSettings = { name: form.name.trim() };
+  const settings: ServerSettings = {
+    name: form.name.trim(),
+    nodeId: form.nodeId.trim() || "local",
+  };
   const command = form.command.trim();
   const url = form.url.trim();
   if (command !== "") settings.command = command;

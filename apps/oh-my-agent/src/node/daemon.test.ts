@@ -537,4 +537,94 @@ describe("NodeDaemon", () => {
       daemon.stop();
     }
   });
+
+  test("ADR 0089 D9: enforces :ro/:rw root modes on acp/pty/workspace frames", async () => {
+    const rwDir = makeTempDir();
+    const roDir = makeTempDir();
+    // Initialize a small git repo inside the read-only root to verify ro read ops succeed.
+    Bun.spawnSync(["git", "init"], { cwd: roDir, stdout: "pipe", stderr: "pipe" });
+    Bun.spawnSync(["git", "config", "user.email", "t@example.com"], { cwd: roDir });
+    Bun.spawnSync(["git", "config", "user.name", "Test"], { cwd: roDir });
+    await Bun.write(join(roDir, "README.md"), "hello\n");
+    Bun.spawnSync(["git", "add", "."], { cwd: roDir });
+    Bun.spawnSync(["git", "commit", "-m", "init"], { cwd: roDir, stdout: "pipe", stderr: "pipe" });
+    await Bun.write(join(roDir, "README.md"), "hello world\n");
+
+    const subToDelete = join(rwDir, "scratch-ws");
+    await Bun.write(join(subToDelete, "a.txt"), "temp");
+
+    const daemon = new NodeDaemon({
+      nodeId: "node-perms",
+      name: "Perm Node",
+      roots: [`${rwDir}:rw`, `${roDir}:ro`],
+      paths: resolveNodePaths({ OMA_NODE_HOME: join(rwDir, ".node") }),
+    });
+
+    try {
+      // 1. acp.spawn & pty.open are rejected on :ro root.
+      const acpReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        {
+          type: "acp.spawn",
+          streamId: "ro-acp",
+          harnessKey: "sh",
+          argv: ["/bin/sh", "-c", "echo no"],
+          cwd: roDir,
+        },
+        (f) => acpReplies.push(f),
+      );
+      expect(acpReplies[0]?.type).toBe("acp.exit");
+      if (acpReplies[0]?.type === "acp.exit") {
+        expect(acpReplies[0].error).toContain("read-only (:ro)");
+      }
+
+      const ptyReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        { type: "pty.open", sessionId: "ro-pty", cwd: roDir, cols: 80, rows: 24 },
+        (f) => ptyReplies.push(f),
+      );
+      expect(ptyReplies.some((f) => f.type === "pty.exit" && f.sessionId === "ro-pty")).toBe(true);
+
+      // 2. workspace.status & workspace.diff succeed on :ro root.
+      const statusDone =
+        Promise.withResolvers<Extract<NodeWireFrame, { type: "workspace.status_res" }>>();
+      daemon.handleFrame({ type: "workspace.status", reqId: "st-1", cwd: roDir }, (f) => {
+        if (f.type === "workspace.status_res") statusDone.resolve(f);
+      });
+      const st = await statusDone.promise;
+      expect(st.exists).toBe(true);
+      expect(st.isGitRepo).toBe(true);
+      expect(st.dirtyFiles?.some((l) => l.includes("README.md"))).toBe(true);
+
+      const diffDone =
+        Promise.withResolvers<Extract<NodeWireFrame, { type: "workspace.diff_res" }>>();
+      daemon.handleFrame({ type: "workspace.diff", reqId: "df-1", cwd: roDir }, (f) => {
+        if (f.type === "workspace.diff_res") diffDone.resolve(f);
+      });
+      const df = await diffDone.promise;
+      expect(df.diff).toContain("hello world");
+
+      // 3. workspace.remove is denied on :ro root with READ_ONLY_ROOT, allowed on :rw root.
+      const roRmReplies: NodeWireFrame[] = [];
+      const roRmDone = Promise.withResolvers<void>();
+      daemon.handleFrame({ type: "workspace.remove", reqId: "rm-ro", cwd: roDir }, (f) => {
+        roRmReplies.push(f);
+        if (f.type === "node.error") roRmDone.resolve();
+      });
+      await roRmDone.promise;
+      expect(roRmReplies.some((f) => f.type === "node.error" && f.code === "READ_ONLY_ROOT")).toBe(
+        true,
+      );
+
+      const rwRmDone =
+        Promise.withResolvers<Extract<NodeWireFrame, { type: "workspace.remove_res" }>>();
+      daemon.handleFrame({ type: "workspace.remove", reqId: "rm-rw", cwd: subToDelete }, (f) => {
+        if (f.type === "workspace.remove_res") rwRmDone.resolve(f);
+      });
+      const rwRm = await rwRmDone.promise;
+      expect(rwRm.removed).toBe(true);
+    } finally {
+      daemon.stop();
+    }
+  });
 });

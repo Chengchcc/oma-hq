@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { type NodePtySessionSummary, SpoolBuffer } from "@chengchenccc/message";
-import { isPathAllowed } from "./config.js";
+import { checkPathAccess } from "./config.js";
 import type { ActiveManagedProcessRef } from "./sysmon.js";
 
 export interface PtyOpenRequest {
@@ -62,8 +62,13 @@ export class NativePtyHost {
       };
     }
 
-    if (!isPathAllowed(req.cwd, this.roots)) {
-      throw new Error(`PTY cwd is outside node allowed roots: ${req.cwd}`);
+    const access = checkPathAccess(req.cwd, this.roots, "rw");
+    if (!access.allowed) {
+      throw new Error(
+        access.reason === "read_only_root"
+          ? `PTY cwd is inside a read-only (:ro) node root: ${req.cwd}`
+          : `PTY cwd is outside node allowed roots: ${req.cwd}`,
+      );
     }
     if (!existsSync(req.cwd)) {
       throw new Error(`PTY cwd does not exist: ${req.cwd}`);

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { SpoolBuffer } from "@chengchenccc/message";
-import { isPathAllowed } from "./config.js";
+import { checkPathAccess } from "./config.js";
 import type { ActiveManagedProcessRef } from "./sysmon.js";
 
 const ACP_SPOOL_MAX_BYTES = 512 * 1024;
@@ -77,8 +77,13 @@ export class AcpHost {
     if (!req.argv || req.argv.length === 0) {
       throw new Error("acp.spawn requires a non-empty argv");
     }
-    if (!isPathAllowed(req.cwd, this.roots)) {
-      throw new Error(`ACP cwd is outside node allowed roots: ${req.cwd}`);
+    const access = checkPathAccess(req.cwd, this.roots, "rw");
+    if (!access.allowed) {
+      throw new Error(
+        access.reason === "read_only_root"
+          ? `ACP cwd is inside a read-only (:ro) node root: ${req.cwd}`
+          : `ACP cwd is outside node allowed roots: ${req.cwd}`,
+      );
     }
     if (!existsSync(req.cwd)) {
       throw new Error(`ACP cwd does not exist: ${req.cwd}`);

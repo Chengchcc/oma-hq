@@ -42,6 +42,7 @@ export function wireCodingAndWorktrees(deps: CodingWiringDeps) {
     dataDir: config.dataDir,
     projectPort,
     listWorkspacesForProject: (projectId) => workspaceSvc.listForProject(projectId),
+    ...(nodeGateway ? { nodeGateway } : {}),
   });
 
   const shellBin = Bun.which("bash") ?? "/bin/bash";

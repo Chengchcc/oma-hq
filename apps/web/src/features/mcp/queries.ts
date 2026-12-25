@@ -7,6 +7,7 @@ export interface McpCatalogRow {
   serverId: string;
   name: string;
   transport: "stdio" | "sse";
+  nodeId?: string;
   command: string | null;
   args?: string[] | null;
   env?: Record<string, string> | null;
