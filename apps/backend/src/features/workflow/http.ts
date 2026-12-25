@@ -454,6 +454,7 @@ export function workflowRoutes(deps: {
           requirementId: body.requirementId ?? null,
           conversationId: body.conversationId ?? null,
           projectId: body.projectId ?? null,
+          nodeId: body.nodeId ?? null,
         });
       },
       {
@@ -467,6 +468,7 @@ export function workflowRoutes(deps: {
           requirementId: t.Optional(t.String({ minLength: 1 })),
           conversationId: t.Optional(t.String({ minLength: 1 })),
           projectId: t.Optional(t.String({ minLength: 1 })),
+          nodeId: t.Optional(t.String({ minLength: 1 })),
         }),
       },
     )

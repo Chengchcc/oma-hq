@@ -35,6 +35,10 @@ export interface ArtifactUploadInput {
   encoding?: "utf8" | "base64";
   /** Optional run/requirement/conversation/workflow provenance (ADR 0082 D1). */
   source?: ArtifactSource;
+  /** ADR 0089 Phase C: execution node holding this artifact's bytes (default `"local"`). */
+  nodeId?: string;
+  /** ADR 0089 Phase C: path on the remote node when `nodeId !== "local"`. */
+  nodePath?: string;
 }
 
 export interface ArtifactMeta {
@@ -52,6 +56,34 @@ export interface ArtifactMeta {
   source?: ArtifactSource;
   /** Human-readable display names for the provenance links (ADR 0082 D5). */
   labels?: EntityLabels;
+  /** ADR 0089 Phase C: execution node holding this artifact's bytes (default `"local"`). */
+  nodeId?: string;
+  /** ADR 0089 Phase C: path on the remote node when `nodeId !== "local"`. */
+  nodePath?: string;
+}
+
+export interface ArtifactDeliverInput {
+  artifactUrl: string;
+  toNode: string;
+  destPath: string;
+  force?: boolean;
+  actor?: string;
+}
+
+export interface ResourceDeliveryRecord {
+  id: string;
+  resource: string;
+  sourceNode: string;
+  targetNode: string;
+  destPath: string;
+  status: "pending" | "completed" | "failed";
+  bytes: number;
+  sha256: string | null;
+  actor: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  reused?: boolean;
 }
 
 /** Re-reading an artifact and comparing it with its ledger entry. `expected`

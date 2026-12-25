@@ -69,6 +69,23 @@ function stripSignature<T extends { sig?: NodeCommandSignature }>(frame: T): Omi
   return rest;
 }
 
+function canonicalSignablePayload(frame: SignableNodeFrame): Record<string, unknown> {
+  const stripped = stripSignature(frame) as Record<string, unknown>;
+  // ADR 0090 Phase 4: when `artifact.put` declares a `sha256` content digest,
+  // exclude `contentBase64` from the Ed25519 signature preimage so the Hub can
+  // splice file bytes from Node A -> Node B without bouncing them through Manager.
+  // Node B verifies both the Ed25519 signature and `sha256(bytes) === frame.sha256`.
+  if (
+    frame.type === "artifact.put" &&
+    typeof frame.sha256 === "string" &&
+    frame.sha256.length > 0
+  ) {
+    const { contentBase64: _bytes, ...rest } = stripped;
+    return rest;
+  }
+  return stripped;
+}
+
 function nodeCommandPreimage(input: {
   kid: string;
   nodeId: string;
@@ -100,7 +117,7 @@ export function signNodeFrame<T extends SignableNodeFrame>(
 ): T {
   const ts = opts.nowMs ?? Date.now();
   const nonce = opts.nonce ?? randomBytes(12).toString("base64url");
-  const payloadHash = sha256Base64Url(canonicalJson(stripSignature(frame)));
+  const payloadHash = sha256Base64Url(canonicalJson(canonicalSignablePayload(frame)));
   const preimage = nodeCommandPreimage({
     kid: opts.keyPair.kid,
     nodeId: opts.nodeId,
@@ -147,7 +164,7 @@ export function verifyNodeFrame(
   if (!keyEntry) {
     return { ok: false, reason: `Unknown Manager signing key id: ${sig.kid}` };
   }
-  const payloadHash = sha256Base64Url(canonicalJson(stripSignature(frame)));
+  const payloadHash = sha256Base64Url(canonicalJson(canonicalSignablePayload(frame)));
   const preimage = nodeCommandPreimage({
     kid: sig.kid,
     nodeId: sig.nodeId,

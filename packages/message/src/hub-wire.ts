@@ -78,7 +78,11 @@ export type SignableNodeFrame = Extract<
       | "skill.sync"
       | "workspace.status"
       | "workspace.diff"
-      | "workspace.remove";
+      | "workspace.remove"
+      | "artifact.put"
+      | "artifact.get"
+      | "artifact.list"
+      | "artifact.delete";
   }
 >;
 

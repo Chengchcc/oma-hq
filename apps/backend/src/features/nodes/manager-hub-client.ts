@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import {
@@ -13,7 +14,7 @@ import {
   serializeHubWireFrame,
   serializeNodeWireFrame,
 } from "@chengchenccc/message";
-import { signManagerHello } from "@chengchenccc/message/node";
+import { signManagerHello, signNodeFrame } from "@chengchenccc/message/node";
 import type { NodeGateway, NodeSocketLike } from "./gateway.js";
 import type { NodeService } from "./service.js";
 
@@ -47,6 +48,17 @@ export interface ManagerHubClientOptions {
 export interface ManagerHubClient {
   isConnected(): boolean;
   hubId(): string | null;
+  /** ADR 0090 Phase 4: splice an artifact `fromNodeId -> Hub -> toNodeId` without
+   *  passing file bytes through Manager. */
+  spliceTransfer(input: {
+    fromNodeId: string;
+    toNodeId: string;
+    sourcePath: string;
+    destPath: string;
+    expectedSha256?: string;
+    force?: boolean;
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; bytes: number; sha256?: string; error?: string }>;
   stop(): void;
 }
 
@@ -71,6 +83,13 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
   const virtualSockets = new Map<string, NodeSocketLike>();
   const activeHttpStreams = new Map<string, AbortController>();
   const ahpTunnels = new Map<string, { handle(frame: string): void; close(): void }>();
+  const pendingSplices = new Map<
+    string,
+    {
+      resolve: (res: { ok: boolean; bytes: number; sha256?: string; error?: string }) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
 
   const sendFrame = (frame: HubWireFrame): boolean => {
     if (!transport) return false;
@@ -337,6 +356,20 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
         }
         return;
       }
+      case "hub.splice_done": {
+        const p = pendingSplices.get(frame.transferId);
+        if (p) {
+          clearTimeout(p.timer);
+          pendingSplices.delete(frame.transferId);
+          p.resolve({
+            ok: frame.ok,
+            bytes: frame.bytes,
+            sha256: frame.sha256,
+            error: frame.error,
+          });
+        }
+        return;
+      }
       default:
         return;
     }
@@ -360,6 +393,11 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
     for (const [id, conn] of ahpTunnels) {
       ahpTunnels.delete(id);
       conn.close();
+    }
+    for (const [id, p] of pendingSplices) {
+      clearTimeout(p.timer);
+      pendingSplices.delete(id);
+      p.resolve({ ok: false, bytes: 0, error: `Hub disconnected (${reason})` });
     }
     detachAllVirtualNodes(reason);
     if (wasConnected) opts.onStatusChange?.(false, currentHubId ?? undefined, reason);
@@ -448,6 +486,50 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
   return {
     isConnected: () => connected,
     hubId: () => currentHubId,
+    spliceTransfer(input) {
+      if (!connected || !transport) {
+        return Promise.resolve({ ok: false, bytes: 0, error: "Hub control channel is offline" });
+      }
+      const transferId = `xfer_${randomUUID().slice(0, 12)}`;
+      const readReqId = `sp_rd_${randomUUID().slice(0, 10)}`;
+      const writeReqId = `sp_wr_${randomUUID().slice(0, 10)}`;
+      const signedReadFrame = signNodeFrame(
+        { type: "artifact.get", reqId: readReqId, path: input.sourcePath },
+        { nodeId: input.fromNodeId, keyPair: opts.keyPair },
+      );
+      const signedWriteInitFrame = signNodeFrame(
+        {
+          type: "artifact.put",
+          reqId: writeReqId,
+          path: input.destPath,
+          ...(input.expectedSha256 ? { sha256: input.expectedSha256 } : {}),
+          ...(input.force !== undefined ? { force: input.force } : {}),
+        },
+        { nodeId: input.toNodeId, keyPair: opts.keyPair },
+      );
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          pendingSplices.delete(transferId);
+          resolve({ ok: false, bytes: 0, error: "Hub splice transfer timed out" });
+        }, input.timeoutMs ?? 60_000);
+        timer.unref?.();
+        pendingSplices.set(transferId, { resolve, timer });
+        const ok = sendFrame({
+          type: "mgr.splice_transfer",
+          transferId,
+          fromNodeId: input.fromNodeId,
+          toNodeId: input.toNodeId,
+          signedReadFrame,
+          signedWriteInitFrame,
+          ...(input.expectedSha256 ? { expectedSha256: input.expectedSha256 } : {}),
+        });
+        if (!ok) {
+          clearTimeout(timer);
+          pendingSplices.delete(transferId);
+          resolve({ ok: false, bytes: 0, error: "Failed to send mgr.splice_transfer to Hub" });
+        }
+      });
+    },
     stop() {
       stopped = true;
       if (retryTimer) {
@@ -459,6 +541,11 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
       for (const [id, conn] of ahpTunnels) {
         ahpTunnels.delete(id);
         conn.close();
+      }
+      for (const [id, p] of pendingSplices) {
+        clearTimeout(p.timer);
+        pendingSplices.delete(id);
+        p.resolve({ ok: false, bytes: 0, error: "Manager stopping" });
       }
       detachAllVirtualNodes("manager stopping");
       transport?.close();

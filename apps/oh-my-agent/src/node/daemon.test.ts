@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -623,6 +624,161 @@ describe("NodeDaemon", () => {
       });
       const rwRm = await rwRmDone.promise;
       expect(rwRm.removed).toBe(true);
+    } finally {
+      daemon.stop();
+    }
+  });
+
+  test("ADR 0089 Phase C: handles signed artifact.put/get/list/delete with :ro/:rw, sha256, and conflict checks", async () => {
+    const rwDir = makeTempDir();
+    const roDir = makeTempDir();
+    const kp = generateEd25519KeyPair("mgr-art");
+    const daemon = new NodeDaemon({
+      nodeId: "node-art",
+      name: "Artifact Node",
+      roots: [`${rwDir}:rw`, `${roDir}:ro`],
+      paths: resolveNodePaths({ OMA_NODE_HOME: join(rwDir, ".node") }),
+      managerPubKeys: [{ kid: kp.kid, pubKey: kp.pubKey }],
+    });
+
+    const targetFile = join(rwDir, "out", "hello.txt");
+    const content1 = "version-1";
+    const sha1 = createHash("sha256").update(Buffer.from(content1, "utf8")).digest("hex");
+    const content2 = "version-2";
+    const sha2 = createHash("sha256").update(Buffer.from(content2, "utf8")).digest("hex");
+
+    try {
+      // 1. Write to :ro root is denied with READ_ONLY_ROOT.
+      const roReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          {
+            type: "artifact.put",
+            reqId: "a-ro",
+            path: join(roDir, "blocked.txt"),
+            contentBase64: Buffer.from(content1, "utf8").toString("base64"),
+            sha256: sha1,
+          },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => roReplies.push(f),
+      );
+      expect(roReplies.some((f) => f.type === "node.error" && f.code === "READ_ONLY_ROOT")).toBe(
+        true,
+      );
+
+      // 2. Tampered bytes against signed sha256 fail with SHA256_MISMATCH.
+      const badShaReplies: NodeWireFrame[] = [];
+      const signedInit = signNodeFrame(
+        { type: "artifact.put", reqId: "a-sha", path: targetFile, sha256: sha1 },
+        { nodeId: "node-art", keyPair: kp },
+      );
+      daemon.handleFrame(
+        { ...signedInit, contentBase64: Buffer.from("tampered!", "utf8").toString("base64") },
+        (f) => badShaReplies.push(f),
+      );
+      expect(
+        badShaReplies.some((f) => f.type === "node.error" && f.code === "SHA256_MISMATCH"),
+      ).toBe(true);
+
+      // 3. Valid signed artifact.put writes bytes and returns sha256.
+      const put1Replies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          {
+            type: "artifact.put",
+            reqId: "a-put1",
+            path: targetFile,
+            contentBase64: Buffer.from(content1, "utf8").toString("base64"),
+            sha256: sha1,
+          },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => put1Replies.push(f),
+      );
+      expect(put1Replies[0]).toMatchObject({
+        type: "artifact.put_res",
+        ok: true,
+        sha256: sha1,
+        bytes: Buffer.byteLength(content1, "utf8"),
+      });
+
+      // 4. Overwriting with different bytes without force returns conflict=true.
+      const conflictReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          {
+            type: "artifact.put",
+            reqId: "a-conflict",
+            path: targetFile,
+            contentBase64: Buffer.from(content2, "utf8").toString("base64"),
+            sha256: sha2,
+          },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => conflictReplies.push(f),
+      );
+      expect(conflictReplies[0]).toMatchObject({
+        type: "artifact.put_res",
+        ok: false,
+        conflict: true,
+      });
+
+      // 5. force=true overwrites cleanly; get + list + delete work.
+      const put2Replies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          {
+            type: "artifact.put",
+            reqId: "a-put2",
+            path: targetFile,
+            contentBase64: Buffer.from(content2, "utf8").toString("base64"),
+            sha256: sha2,
+            force: true,
+          },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => put2Replies.push(f),
+      );
+      expect(put2Replies[0]).toMatchObject({ type: "artifact.put_res", ok: true, sha256: sha2 });
+
+      const getReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          { type: "artifact.get", reqId: "a-get", path: targetFile },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => getReplies.push(f),
+      );
+      expect(getReplies[0]).toMatchObject({
+        type: "artifact.get_res",
+        ok: true,
+        sha256: sha2,
+        contentBase64: Buffer.from(content2, "utf8").toString("base64"),
+      });
+
+      const listReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          { type: "artifact.list", reqId: "a-list", dir: join(rwDir, "out") },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => listReplies.push(f),
+      );
+      expect(listReplies[0]?.type).toBe("artifact.list_res");
+      if (listReplies[0]?.type === "artifact.list_res") {
+        expect(listReplies[0].entries?.map((e) => e.name)).toEqual(["hello.txt"]);
+      }
+
+      const delReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          { type: "artifact.delete", reqId: "a-del", path: targetFile },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => delReplies.push(f),
+      );
+      expect(delReplies[0]).toMatchObject({ type: "artifact.delete_res", ok: true, deleted: true });
     } finally {
       daemon.stop();
     }

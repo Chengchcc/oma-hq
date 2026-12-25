@@ -1,7 +1,7 @@
 "use client";
 
 import { formatResourceUri, type ResourceRef, resourceWebHref } from "@chengchenccc/api-contract";
-import { BookOpen, Bot, FolderGit2, GitBranch, MessageSquare } from "lucide-react";
+import { BookOpen, Bot, FolderGit2, GitBranch, MessageSquare, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { t } from "@/lib/i18n";
 
@@ -48,6 +48,12 @@ function chipMeta(ref: Exclude<ResourceRef, { kind: "artifact" | "requirement" }
         icon: Bot,
         kindLabel: t("Ref kind: agent"),
         label: ref.agentId,
+      };
+    case "skill":
+      return {
+        icon: Sparkles,
+        kindLabel: t("Ref kind: skill"),
+        label: `${ref.packId}/${ref.skillName}`,
       };
   }
 }

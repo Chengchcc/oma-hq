@@ -72,6 +72,7 @@ export {
   NODE_DEFAULT_METRICS_MS,
   NODE_DEFAULT_PONG_TIMEOUT_MS,
   NODE_PROTOCOL_VERSION,
+  type NodeArtifactEntry,
   type NodeCapability,
   type NodeCommandSignature,
   type NodeHarnessInfo,

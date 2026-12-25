@@ -31,6 +31,7 @@ function toExec(r: typeof workflowExecution.$inferSelect): WorkflowExecutionRow 
     requirementId: r.requirementId ?? null,
     conversationId: r.conversationId ?? null,
     projectId: r.projectId ?? null,
+    nodeId: r.nodeId ?? null,
     createdAt: r.createdAt,
     terminalAt: r.terminalAt ?? undefined,
   };
@@ -84,6 +85,7 @@ export function sqliteWorkflowExecutionAdapter(db: Database): WorkflowExecutionP
           requirementId: input.requirementId ?? null,
           conversationId: input.conversationId ?? null,
           projectId: input.projectId ?? null,
+          nodeId: input.nodeId ?? null,
           createdAt: input.createdAt ?? Date.now(),
         })
         .returning();
@@ -131,6 +133,7 @@ export function sqliteWorkflowExecutionAdapter(db: Database): WorkflowExecutionP
               requirementId: input.requirementId ?? null,
               conversationId: input.conversationId ?? null,
               projectId: input.projectId ?? null,
+              nodeId: input.nodeId ?? null,
               createdAt: input.createdAt ?? Date.now(),
             })
             .returning()

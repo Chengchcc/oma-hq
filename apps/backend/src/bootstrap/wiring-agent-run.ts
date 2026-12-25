@@ -1,6 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { extractText, type Message, serializeMessageRevision } from "@chengchenccc/message";
+import {
+  extractText,
+  type Message,
+  parseNodeRootSpec,
+  serializeMessageRevision,
+} from "@chengchenccc/message";
 import type { BackendConfig } from "../config.js";
 import type { AgentIdentityStore } from "../features/agent/agent-identity.js";
 import { FRONT_DESK_DISABLED_TOOLS } from "../features/agent/front-desk-tools.js";
@@ -1007,12 +1012,67 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
       }
     });
   }
+  const resolveRunTargetNodeId = async (run: {
+    runId?: string;
+    conversationId?: string;
+    requirementId?: string | null;
+    agentId: string;
+  }): Promise<string> => {
+    // ADR 0089 D2 / Phase D precedence:
+    // 1. Explicit workflow_execution.node_id (for workflow agent node runs)
+    if (run.runId) {
+      try {
+        const wfRow = db
+          .query(
+            `SELECT we.node_id AS node_id
+             FROM workflow_node_run wnr
+             JOIN workflow_execution we ON we.execution_id = wnr.execution_id
+             WHERE wnr.run_id = ? AND we.node_id IS NOT NULL
+             LIMIT 1`,
+          )
+          .get(run.runId) as { node_id: string | null } | null;
+        if (wfRow?.node_id) return wfRow.node_id;
+      } catch {
+        // ignore if workflow tables are absent in minimal unit tests
+      }
+    }
+    // 2. Project-bound node_id (when conversation or requirement is attached to a remote project)
+    try {
+      const projRow = run.conversationId
+        ? (db
+            .query(
+              `SELECT p.node_id AS node_id
+               FROM conversation c
+               JOIN project p ON p.project_id = c.project_id
+               WHERE c.conversation_id = ? AND p.node_id IS NOT NULL AND p.node_id != 'local'
+               LIMIT 1`,
+            )
+            .get(run.conversationId) as { node_id: string | null } | null)
+        : null;
+      if (projRow?.node_id) return projRow.node_id;
+      if (run.requirementId) {
+        const reqProj = db
+          .query(
+            `SELECT p.node_id AS node_id
+             FROM requirement r
+             JOIN project p ON p.project_id = r.project_id
+             WHERE r.requirement_id = ? AND p.node_id IS NOT NULL AND p.node_id != 'local'
+             LIMIT 1`,
+          )
+          .get(run.requirementId) as { node_id: string | null } | null;
+        if (reqProj?.node_id) return reqProj.node_id;
+      }
+    } catch {
+      // ignore if project/conversation tables are absent
+    }
+    // 3. Agent default_node_id -> 4. "local"
+    const agent = await agentSvc.getById(run.agentId).catch(() => null);
+    return agent?.config.runtime_config.default_node_id || "local";
+  };
+
   const agentRunExecution: AgentRunExecutionService = createAgentRunExecutionService({
     budgetGate,
-    resolveNodeId: async (run) => {
-      const agent = await agentSvc.getById(run.agentId).catch(() => null);
-      return agent?.config.runtime_config.default_node_id || "local";
-    },
+    resolveNodeId: (run) => resolveRunTargetNodeId(run),
     onRequestCreated,
     workspaceLocks,
     productToolsTokenRegistry,
@@ -1037,12 +1097,17 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
         ...(runId !== undefined ? { runId } : {}),
       });
       if (agentId && nodeSvc) {
-        const agent = await agentSvc.getById(agentId).catch(() => null);
-        const targetNodeId = agent?.config?.runtime_config?.default_node_id;
+        const targetNodeId = await resolveRunTargetNodeId({
+          runId,
+          conversationId,
+          agentId,
+        });
         if (targetNodeId && targetNodeId !== "local" && ws.root.startsWith(config.dataDir)) {
           const node = nodeSvc.getNode(targetNodeId);
           if (node && node.roots.length > 0) {
-            return { ...ws, root: node.roots[0]! };
+            const parsedRoots = node.roots.map((r) => parseNodeRootSpec(r));
+            const preferred = parsedRoots.find((r) => r.mode === "rw") ?? parsedRoots[0]!;
+            return { ...ws, root: preferred.path };
           }
         }
       }

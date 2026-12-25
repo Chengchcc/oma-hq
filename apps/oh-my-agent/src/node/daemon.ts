@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { arch, hostname } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import {
@@ -236,6 +245,24 @@ export class NodeDaemon {
         error: verdict.reason,
       });
       reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "artifact.put") {
+      reply({ type: "artifact.put_res", reqId: frame.reqId, ok: false, error: verdict.reason });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "artifact.get") {
+      reply({ type: "artifact.get_res", reqId: frame.reqId, ok: false, error: verdict.reason });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "artifact.list") {
+      reply({ type: "artifact.list_res", reqId: frame.reqId, ok: false, error: verdict.reason });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "artifact.delete") {
+      reply({
+        type: "artifact.delete_res",
+        reqId: frame.reqId,
+        ok: false,
+        deleted: false,
+        error: verdict.reason,
+      });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
     }
     return false;
   }
@@ -443,6 +470,26 @@ export class NodeDaemon {
         case "workspace.remove": {
           if (!this.checkCommandSignature(frame, reply)) return;
           void this.handleWorkspaceRemove(frame, reply);
+          return;
+        }
+        case "artifact.put": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          this.handleArtifactPut(frame, reply);
+          return;
+        }
+        case "artifact.get": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          this.handleArtifactGet(frame, reply);
+          return;
+        }
+        case "artifact.list": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          this.handleArtifactList(frame, reply);
+          return;
+        }
+        case "artifact.delete": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          this.handleArtifactDelete(frame, reply);
           return;
         }
         default:
@@ -786,6 +833,224 @@ export class NodeDaemon {
         type: "workspace.remove_res",
         reqId: frame.reqId,
         removed: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** ADR 0089 Phase C / ADR 0090 Phase 4: write artifact bytes into a `:rw` root with
+   *  mandatory SHA-256 verification (when declared) and conflict guard unless `force=true`. */
+  private handleArtifactPut(
+    frame: Extract<NodeWireFrame, { type: "artifact.put" }>,
+    reply: FrameSender,
+  ): void {
+    const access = checkPathAccess(frame.path, this.roots, "rw");
+    if (!access.allowed) {
+      const code = access.reason === "read_only_root" ? "READ_ONLY_ROOT" : "OUTSIDE_ROOTS";
+      const message =
+        access.reason === "read_only_root"
+          ? `Artifact write denied: ${frame.path} is inside a read-only (:ro) root`
+          : `Artifact path is outside node allowed roots: ${frame.path}`;
+      reply({ type: "artifact.put_res", reqId: frame.reqId, ok: false, error: message });
+      reply({ type: "node.error", code, message });
+      return;
+    }
+    if (typeof frame.contentBase64 !== "string") {
+      reply({
+        type: "artifact.put_res",
+        reqId: frame.reqId,
+        ok: false,
+        error: "Missing contentBase64 payload on artifact.put",
+      });
+      return;
+    }
+    try {
+      const buf = Buffer.from(frame.contentBase64, "base64");
+      const actualSha256 = createHash("sha256").update(buf).digest("hex");
+      if (frame.sha256 && frame.sha256.toLowerCase() !== actualSha256) {
+        const message = `Artifact sha256 mismatch (expected ${frame.sha256}, actual ${actualSha256})`;
+        reply({ type: "artifact.put_res", reqId: frame.reqId, ok: false, error: message });
+        reply({ type: "node.error", code: "SHA256_MISMATCH", message });
+        return;
+      }
+      if (existsSync(frame.path) && !frame.force) {
+        const existingBuf = readFileSync(frame.path);
+        const existingSha256 = createHash("sha256").update(existingBuf).digest("hex");
+        if (existingSha256 === actualSha256) {
+          reply({
+            type: "artifact.put_res",
+            reqId: frame.reqId,
+            ok: true,
+            path: frame.path,
+            bytes: existingBuf.byteLength,
+            sha256: existingSha256,
+          });
+          return;
+        }
+        reply({
+          type: "artifact.put_res",
+          reqId: frame.reqId,
+          ok: false,
+          path: frame.path,
+          conflict: true,
+          error: `Destination file already exists with different content: ${frame.path}`,
+        });
+        return;
+      }
+      mkdirSync(dirname(frame.path), { recursive: true, mode: 0o700 });
+      writeFileSync(frame.path, buf);
+      reply({
+        type: "artifact.put_res",
+        reqId: frame.reqId,
+        ok: true,
+        path: frame.path,
+        bytes: buf.byteLength,
+        sha256: actualSha256,
+      });
+    } catch (err) {
+      reply({
+        type: "artifact.put_res",
+        reqId: frame.reqId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** ADR 0089 Phase C: read artifact bytes from a `:ro` or `:rw` root. */
+  private handleArtifactGet(
+    frame: Extract<NodeWireFrame, { type: "artifact.get" }>,
+    reply: FrameSender,
+  ): void {
+    const access = checkPathAccess(frame.path, this.roots, "ro");
+    if (!access.allowed) {
+      reply({
+        type: "artifact.get_res",
+        reqId: frame.reqId,
+        ok: false,
+        error: `Artifact path is outside node allowed roots: ${frame.path}`,
+      });
+      return;
+    }
+    if (!existsSync(frame.path)) {
+      reply({
+        type: "artifact.get_res",
+        reqId: frame.reqId,
+        ok: false,
+        error: `Artifact file not found: ${frame.path}`,
+      });
+      return;
+    }
+    try {
+      const st = statSync(frame.path);
+      if (!st.isFile()) {
+        reply({
+          type: "artifact.get_res",
+          reqId: frame.reqId,
+          ok: false,
+          error: `Artifact path is not a regular file: ${frame.path}`,
+        });
+        return;
+      }
+      const buf = readFileSync(frame.path);
+      const sha256 = createHash("sha256").update(buf).digest("hex");
+      reply({
+        type: "artifact.get_res",
+        reqId: frame.reqId,
+        ok: true,
+        path: frame.path,
+        contentBase64: buf.toString("base64"),
+        bytes: buf.byteLength,
+        sha256,
+      });
+    } catch (err) {
+      reply({
+        type: "artifact.get_res",
+        reqId: frame.reqId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** ADR 0089 Phase C: list directory entries inside a `:ro` or `:rw` root. */
+  private handleArtifactList(
+    frame: Extract<NodeWireFrame, { type: "artifact.list" }>,
+    reply: FrameSender,
+  ): void {
+    const access = checkPathAccess(frame.dir, this.roots, "ro");
+    if (!access.allowed) {
+      reply({
+        type: "artifact.list_res",
+        reqId: frame.reqId,
+        ok: false,
+        error: `Directory is outside node allowed roots: ${frame.dir}`,
+      });
+      return;
+    }
+    if (!existsSync(frame.dir)) {
+      reply({ type: "artifact.list_res", reqId: frame.reqId, ok: true, entries: [] });
+      return;
+    }
+    try {
+      const names = readdirSync(frame.dir);
+      const entries = names.map((name) => {
+        const full = join(frame.dir, name);
+        const st = statSync(full);
+        return {
+          name,
+          path: full,
+          size: st.size,
+          isDir: st.isDirectory(),
+          updatedAt: Math.round(st.mtimeMs),
+        };
+      });
+      reply({ type: "artifact.list_res", reqId: frame.reqId, ok: true, entries });
+    } catch (err) {
+      reply({
+        type: "artifact.list_res",
+        reqId: frame.reqId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** ADR 0089 Phase C: delete an artifact file inside a `:rw` root. */
+  private handleArtifactDelete(
+    frame: Extract<NodeWireFrame, { type: "artifact.delete" }>,
+    reply: FrameSender,
+  ): void {
+    const access = checkPathAccess(frame.path, this.roots, "rw");
+    if (!access.allowed) {
+      const code = access.reason === "read_only_root" ? "READ_ONLY_ROOT" : "OUTSIDE_ROOTS";
+      const message =
+        access.reason === "read_only_root"
+          ? `Artifact delete denied: ${frame.path} is inside a read-only (:ro) root`
+          : `Artifact path is outside node allowed roots: ${frame.path}`;
+      reply({
+        type: "artifact.delete_res",
+        reqId: frame.reqId,
+        ok: false,
+        deleted: false,
+        error: message,
+      });
+      reply({ type: "node.error", code, message });
+      return;
+    }
+    try {
+      if (!existsSync(frame.path)) {
+        reply({ type: "artifact.delete_res", reqId: frame.reqId, ok: true, deleted: false });
+        return;
+      }
+      rmSync(frame.path, { force: true });
+      reply({ type: "artifact.delete_res", reqId: frame.reqId, ok: true, deleted: true });
+    } catch (err) {
+      reply({
+        type: "artifact.delete_res",
+        reqId: frame.reqId,
+        ok: false,
+        deleted: false,
         error: err instanceof Error ? err.message : String(err),
       });
     }

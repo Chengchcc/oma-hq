@@ -6,6 +6,7 @@ import {
   NODE_DEFAULT_METRICS_MS,
   NODE_DEFAULT_PONG_TIMEOUT_MS,
   NODE_PROTOCOL_VERSION,
+  type NodeArtifactEntry,
   type NodeManagedProcessInfo,
   type NodeProblem,
   type NodeSysMetrics,
@@ -185,6 +186,40 @@ export interface NodeGateway {
     cwd: string,
     timeoutMs?: number,
   ): Promise<{ removed: boolean; error?: string }>;
+  artifactPut(
+    nodeId: string,
+    input: { path: string; contentBase64: string; sha256?: string; force?: boolean },
+    timeoutMs?: number,
+  ): Promise<{
+    ok: boolean;
+    path?: string;
+    bytes?: number;
+    sha256?: string;
+    conflict?: boolean;
+    error?: string;
+  }>;
+  artifactGet(
+    nodeId: string,
+    path: string,
+    timeoutMs?: number,
+  ): Promise<{
+    ok: boolean;
+    path?: string;
+    contentBase64?: string;
+    bytes?: number;
+    sha256?: string;
+    error?: string;
+  }>;
+  artifactList(
+    nodeId: string,
+    dir: string,
+    timeoutMs?: number,
+  ): Promise<{ ok: boolean; entries?: NodeArtifactEntry[]; error?: string }>;
+  artifactDelete(
+    nodeId: string,
+    path: string,
+    timeoutMs?: number,
+  ): Promise<{ ok: boolean; deleted: boolean; error?: string }>;
   dispose(): void;
 }
 
@@ -630,6 +665,56 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
         }
         return;
       }
+      case "artifact.put_res": {
+        const pending = pendingWorkspaceRpcs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingWorkspaceRpcs.delete(frame.reqId);
+          pending.resolve({
+            ok: frame.ok,
+            path: frame.path,
+            bytes: frame.bytes,
+            sha256: frame.sha256,
+            conflict: frame.conflict,
+            error: frame.error,
+          });
+        }
+        return;
+      }
+      case "artifact.get_res": {
+        const pending = pendingWorkspaceRpcs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingWorkspaceRpcs.delete(frame.reqId);
+          pending.resolve({
+            ok: frame.ok,
+            path: frame.path,
+            contentBase64: frame.contentBase64,
+            bytes: frame.bytes,
+            sha256: frame.sha256,
+            error: frame.error,
+          });
+        }
+        return;
+      }
+      case "artifact.list_res": {
+        const pending = pendingWorkspaceRpcs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingWorkspaceRpcs.delete(frame.reqId);
+          pending.resolve({ ok: frame.ok, entries: frame.entries, error: frame.error });
+        }
+        return;
+      }
+      case "artifact.delete_res": {
+        const pending = pendingWorkspaceRpcs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingWorkspaceRpcs.delete(frame.reqId);
+          pending.resolve({ ok: frame.ok, deleted: frame.deleted, error: frame.error });
+        }
+        return;
+      }
       case "node.error": {
         if (frame.sessionId) {
           ptyCallbacks.get(frame.sessionId)?.onData(`\r\n[node error] ${frame.message}\r\n`, 0);
@@ -1063,7 +1148,16 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     nodeId: string,
     frame: Extract<
       NodeWireFrame,
-      { type: "workspace.status" | "workspace.diff" | "workspace.remove" }
+      {
+        type:
+          | "workspace.status"
+          | "workspace.diff"
+          | "workspace.remove"
+          | "artifact.put"
+          | "artifact.get"
+          | "artifact.list"
+          | "artifact.delete";
+      }
     >,
     timeoutMs: number,
   ): Promise<T> {
@@ -1132,6 +1226,63 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     );
   }
 
+  function artifactPut(
+    nodeId: string,
+    input: { path: string; contentBase64: string; sha256?: string; force?: boolean },
+    timeoutMs = 30_000,
+  ) {
+    const reqId = `art_put_${randomUUID().slice(0, 12)}`;
+    return callWorkspaceRpc<{
+      ok: boolean;
+      path?: string;
+      bytes?: number;
+      sha256?: string;
+      conflict?: boolean;
+      error?: string;
+    }>(
+      nodeId,
+      {
+        type: "artifact.put",
+        reqId,
+        path: input.path,
+        contentBase64: input.contentBase64,
+        ...(input.sha256 ? { sha256: input.sha256 } : {}),
+        ...(input.force !== undefined ? { force: input.force } : {}),
+      },
+      timeoutMs,
+    );
+  }
+
+  function artifactGet(nodeId: string, path: string, timeoutMs = 30_000) {
+    const reqId = `art_get_${randomUUID().slice(0, 12)}`;
+    return callWorkspaceRpc<{
+      ok: boolean;
+      path?: string;
+      contentBase64?: string;
+      bytes?: number;
+      sha256?: string;
+      error?: string;
+    }>(nodeId, { type: "artifact.get", reqId, path }, timeoutMs);
+  }
+
+  function artifactList(nodeId: string, dir: string, timeoutMs = 15_000) {
+    const reqId = `art_ls_${randomUUID().slice(0, 12)}`;
+    return callWorkspaceRpc<{ ok: boolean; entries?: NodeArtifactEntry[]; error?: string }>(
+      nodeId,
+      { type: "artifact.list", reqId, dir },
+      timeoutMs,
+    );
+  }
+
+  function artifactDelete(nodeId: string, path: string, timeoutMs = 15_000) {
+    const reqId = `art_del_${randomUUID().slice(0, 12)}`;
+    return callWorkspaceRpc<{ ok: boolean; deleted: boolean; error?: string }>(
+      nodeId,
+      { type: "artifact.delete", reqId, path },
+      timeoutMs,
+    );
+  }
+
   function dispose(): void {
     for (const [nodeId] of [...connections.entries()]) {
       disconnectNode(nodeId, "hub shutting down");
@@ -1163,6 +1314,10 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     workspaceStatus,
     workspaceDiff,
     workspaceRemove,
+    artifactPut,
+    artifactGet,
+    artifactList,
+    artifactDelete,
     dispose,
   };
 }

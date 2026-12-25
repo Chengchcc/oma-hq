@@ -1,6 +1,6 @@
 # ADR 0090: 三进程物理拆分（Node · Hub · Manager 边界、控制面协议与非对称验签）
 
-- **状态**：Accepted / Phase 0–3 Implemented（2026-12-25 已落地 Phase 0–3：pong 超时与 ACP `rpc.resume`、Ed25519 非对称签验、独立 Zero-DB `oma hub`、PTY 内存直通拼接、HTTP + `/ws/ahp` 双向隧道、三进程 systemd 模板与 `deploy-graceful.sh --only hub|node`；Phase 4 `artifact.deliver` 拼接待衔接 ADR 0089）
+- **状态**：Implemented（2026-12-25 全 5 期落地：Phase 0 pong 超时与 ACP `rpc.resume`、Phase 1 Ed25519 非对称签验、Phase 2 独立 Zero-DB `oma hub` 与 PTY 内存直通拼接、Phase 3 HTTP + `/ws/ahp` 双向隧道与三进程部署脚本、Phase 4 `mgr.splice_transfer` + `artifact.{put,get,list,delete}` 经 Hub 内存直通拼接且字节不回传 Manager）
 - **日期**：2026-12-25
 - **相关**：[设计哲学](../architecture/design-philosophy.md)、[ADR 0040](./0040-run-contract-acp-surface-contract-ahp.md)、[ADR 0085](./0085-observability-telemetry-and-evals.md)、[ADR 0087](./0087-era-telemetry-spans.md)、[ADR 0088](./0088-hub-relay-and-remote-nodes.md)、[ADR 0089](./0089-distributed-resource-addressing-and-node-materialization.md)
 

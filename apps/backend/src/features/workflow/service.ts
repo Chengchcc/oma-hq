@@ -160,6 +160,7 @@ export interface WorkflowExecutionService {
       requirementId?: string | null;
       conversationId?: string | null;
       projectId?: string | null;
+      nodeId?: string | null;
     },
   ): Promise<WorkflowExecutionRow>;
   startExecution(input: {
@@ -170,6 +171,7 @@ export interface WorkflowExecutionService {
     requirementId?: string | null;
     conversationId?: string | null;
     projectId?: string | null;
+    nodeId?: string | null;
   }): Promise<WorkflowExecutionRow>;
   resolveHumanTask(
     executionId: string,
@@ -1233,6 +1235,7 @@ export function createWorkflowExecutionService(
         requirementId,
         conversationId: hostConversationId,
         projectId,
+        nodeId: input.nodeId ?? null,
       });
       emit(executionId, "execution_started", {});
       await runWithCatch(row, () => drive(row));
@@ -1268,6 +1271,7 @@ export function createWorkflowExecutionService(
           requirementId,
           conversationId: hostConversationId,
           projectId,
+          nodeId: input.nodeId ?? null,
         };
         if (deps.port.createExecutionWithPolicy) {
           const result = await deps.port.createExecutionWithPolicy(createInput, policy);
@@ -1551,6 +1555,7 @@ export function createWorkflowExecutionService(
         requirementId: source.requirementId ?? null,
         conversationId: hostConversationId,
         projectId: source.projectId ?? null,
+        nodeId: source.nodeId ?? null,
       });
 
       const directUpstreamIds = new Set(incoming.map((e) => e.from));

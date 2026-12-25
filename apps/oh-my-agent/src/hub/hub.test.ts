@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -321,6 +322,149 @@ describe("HubServer (ADR 0090 standalone Zero-DB relay)", () => {
       expect(await gotReply.promise).toEqual({ pong: { hello: "ahp" } });
       ahpWs.close();
     } finally {
+      mgr.close();
+      hub.stop();
+    }
+  });
+
+  test("ADR 0090 Phase 4: splices artifact bytes Node A -> Hub -> Node B without transiting Manager", async () => {
+    const dirA = makeTempDir();
+    const dirB = makeTempDir();
+    const srcPath = join(dirA, "report.txt");
+    const dstPath = join(dirB, "delivered", "report.txt");
+    const payload = "Confidential multi-node artifact bytes — must never traverse Manager!";
+    writeFileSync(srcPath, payload, "utf8");
+    const expectedSha = createHash("sha256").update(Buffer.from(payload, "utf8")).digest("hex");
+
+    const mgrKey = generateEd25519KeyPair("mgr-splice");
+    const pubKeys = [{ kid: mgrKey.kid, pubKey: mgrKey.pubKey }];
+
+    const hub = new HubServer({
+      hubId: "hub-artifact-splice",
+      port: 0,
+      managerPubKeys: pubKeys,
+      heartbeatIntervalMs: 5_000,
+      pongTimeoutMs: 15_000,
+    });
+    hub.start();
+
+    const daemonA = new NodeDaemon({
+      nodeId: "node_a",
+      name: "Node A",
+      roots: [`${dirA}:ro`],
+      paths: resolveNodePaths({ OMA_NODE_HOME: join(dirA, ".node") }),
+      managerPubKeys: pubKeys,
+    });
+    const daemonB = new NodeDaemon({
+      nodeId: "node_b",
+      name: "Node B",
+      roots: [`${dirB}:rw`],
+      paths: resolveNodePaths({ OMA_NODE_HOME: join(dirB, ".node") }),
+      managerPubKeys: pubKeys,
+    });
+
+    const onlineNodes = new Set<string>();
+    const bothOnline = Promise.withResolvers<void>();
+    const spliceDone = Promise.withResolvers<Extract<HubWireFrame, { type: "hub.splice_done" }>>();
+
+    const mgr = connectFakeManager(hub.wsUrl, mgrKey, {
+      onFrame: (frame, send) => {
+        if (frame.type === "hub.node_auth_req") {
+          send({ type: "mgr.node_auth_res", reqId: frame.reqId, accepted: true });
+        } else if (frame.type === "hub.node_online") {
+          onlineNodes.add(frame.nodeId);
+          if (onlineNodes.has("node_a") && onlineNodes.has("node_b")) {
+            bothOnline.resolve();
+          }
+        } else if (frame.type === "hub.splice_done") {
+          spliceDone.resolve(frame);
+        }
+      },
+    });
+
+    const linkA = new LinkClient({
+      daemon: daemonA,
+      config: {
+        hubUrl: hub.url,
+        nodeId: "node_a",
+        nodeToken: "tok-a",
+        name: "Node A",
+        roots: [`${dirA}:ro`],
+        maxConcurrentRuns: 2,
+        pairedAt: Date.now(),
+        managerPubKeys: pubKeys,
+      },
+    });
+    const linkB = new LinkClient({
+      daemon: daemonB,
+      config: {
+        hubUrl: hub.url,
+        nodeId: "node_b",
+        nodeToken: "tok-b",
+        name: "Node B",
+        roots: [`${dirB}:rw`],
+        maxConcurrentRuns: 2,
+        pairedAt: Date.now(),
+        managerPubKeys: pubKeys,
+      },
+    });
+
+    try {
+      const ack = await mgr.ready;
+      expect(ack.accepted).toBe(true);
+      linkA.start();
+      linkB.start();
+      await bothOnline.promise;
+
+      const signedReadFrame = signNodeFrame(
+        { type: "artifact.get", reqId: "read_1", path: srcPath },
+        { nodeId: "node_a", keyPair: mgrKey },
+      );
+      const signedWriteInitFrame = signNodeFrame(
+        {
+          type: "artifact.put",
+          reqId: "write_1",
+          path: dstPath,
+          sha256: expectedSha,
+          force: false,
+        },
+        { nodeId: "node_b", keyPair: mgrKey },
+      );
+
+      mgr.send({
+        type: "mgr.splice_transfer",
+        transferId: "xfer_1",
+        fromNodeId: "node_a",
+        toNodeId: "node_b",
+        signedReadFrame,
+        signedWriteInitFrame,
+        expectedSha256: expectedSha,
+      });
+
+      const done = await spliceDone.promise;
+      expect(done).toMatchObject({
+        type: "hub.splice_done",
+        transferId: "xfer_1",
+        ok: true,
+        bytes: Buffer.byteLength(payload, "utf8"),
+        sha256: expectedSha,
+      });
+      expect(readFileSync(dstPath, "utf8")).toBe(payload);
+
+      // Manager must NEVER have received artifact.get_res or file bytes over /ws/manager!
+      const rawAll = JSON.stringify(mgr.received);
+      expect(rawAll).not.toContain("Confidential multi-node artifact bytes");
+      expect(rawAll).not.toContain(Buffer.from(payload, "utf8").toString("base64"));
+      expect(
+        mgr.received.some(
+          (f) => f.type === "hub.node_frame" && f.frame.type === "artifact.get_res",
+        ),
+      ).toBe(false);
+    } finally {
+      linkA.stop();
+      linkB.stop();
+      daemonA.stop();
+      daemonB.stop();
       mgr.close();
       hub.stop();
     }

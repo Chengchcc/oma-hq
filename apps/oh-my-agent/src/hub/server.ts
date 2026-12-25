@@ -108,6 +108,17 @@ interface ActiveHttpStream {
   error: (err: Error) => void;
 }
 
+interface PendingSplice {
+  transferId: string;
+  fromNodeId: string;
+  toNodeId: string;
+  readKey: string;
+  writeKey: string;
+  signedWriteInitFrame: Extract<NodeWireFrame, { type: "artifact.put" }>;
+  expectedSha256?: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 type WsRoleData =
   | { role: "manager"; connId: string }
   | { role: "node"; nodeId: string; token: string }
@@ -115,7 +126,7 @@ type WsRoleData =
   | { role: "ahp"; connId: string; query: string; headers: Record<string, string> };
 
 const DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
-const DEFAULT_MAX_FRAME_BYTES = 256 * 1024;
+const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 export class HubServer {
   readonly hubId: string;
@@ -142,6 +153,9 @@ export class HubServer {
   private readonly ahpClients = new Map<string, RawSocketLike>();
   private readonly pendingHttp = new Map<string, PendingHttpTunnel>();
   private readonly activeHttpStreams = new Map<string, ActiveHttpStream>();
+  private readonly pendingSplices = new Map<string, PendingSplice>();
+  private readonly spliceByReadKey = new Map<string, PendingSplice>();
+  private readonly spliceByWriteKey = new Map<string, PendingSplice>();
   private readonly managerRestartBuffer = new Map<
     string,
     { bytes: number; frames: NodeWireFrame[] }
@@ -309,6 +323,13 @@ export class HubServer {
       p.reject(new Error("Hub stopped"));
       this.pendingHttp.delete(id);
     }
+
+    for (const s of this.pendingSplices.values()) {
+      clearTimeout(s.timer);
+    }
+    this.pendingSplices.clear();
+    this.spliceByReadKey.clear();
+    this.spliceByWriteKey.clear();
 
     if (this.manager) {
       try {
@@ -864,9 +885,97 @@ export class HubServer {
         s?.close(frame.code, frame.reason);
         return;
       }
+      case "mgr.splice_transfer": {
+        this.startSpliceTransfer(frame);
+        return;
+      }
       default:
         return;
     }
+  }
+
+  /** ADR 0090 Phase 4: splice an artifact directly `Node A -> Hub -> Node B` in memory so
+   *  file bytes never transit the Manager control channel. Both ends verify Manager's Ed25519
+   *  signatures, and Node B verifies `sha256` against the signed digest. */
+  private startSpliceTransfer(frame: Extract<HubWireFrame, { type: "mgr.splice_transfer" }>): void {
+    const fail = (error: string) => {
+      this.sendToManager({
+        type: "hub.splice_done",
+        transferId: frame.transferId,
+        ok: false,
+        bytes: 0,
+        error,
+      });
+    };
+    const fromNode = this.nodes.get(frame.fromNodeId);
+    if (!fromNode?.authenticated) {
+      fail(`Source node "${frame.fromNodeId}" is offline`);
+      return;
+    }
+    const toNode = this.nodes.get(frame.toNodeId);
+    if (!toNode?.authenticated) {
+      fail(`Target node "${frame.toNodeId}" is offline`);
+      return;
+    }
+    if (
+      frame.signedReadFrame.type !== "artifact.get" ||
+      frame.signedWriteInitFrame.type !== "artifact.put"
+    ) {
+      fail("mgr.splice_transfer requires artifact.get read frame and artifact.put write frame");
+      return;
+    }
+    const readKey = `${frame.fromNodeId}:${frame.signedReadFrame.reqId}`;
+    const writeKey = `${frame.toNodeId}:${frame.signedWriteInitFrame.reqId}`;
+    const timer = setTimeout(() => {
+      this.finishSplice(frame.transferId, {
+        ok: false,
+        bytes: 0,
+        error: "Hub splice transfer timed out",
+      });
+    }, 60_000);
+    timer.unref?.();
+
+    const splice: PendingSplice = {
+      transferId: frame.transferId,
+      fromNodeId: frame.fromNodeId,
+      toNodeId: frame.toNodeId,
+      readKey,
+      writeKey,
+      signedWriteInitFrame: frame.signedWriteInitFrame,
+      expectedSha256: frame.expectedSha256,
+      timer,
+    };
+    this.pendingSplices.set(frame.transferId, splice);
+    this.spliceByReadKey.set(readKey, splice);
+    this.spliceByWriteKey.set(writeKey, splice);
+
+    if (!this.sendToNode(frame.fromNodeId, frame.signedReadFrame)) {
+      this.finishSplice(frame.transferId, {
+        ok: false,
+        bytes: 0,
+        error: `Failed to dispatch read frame to source node "${frame.fromNodeId}"`,
+      });
+    }
+  }
+
+  private finishSplice(
+    transferId: string,
+    result: { ok: boolean; bytes: number; sha256?: string; error?: string },
+  ): void {
+    const splice = this.pendingSplices.get(transferId);
+    if (!splice) return;
+    clearTimeout(splice.timer);
+    this.pendingSplices.delete(transferId);
+    this.spliceByReadKey.delete(splice.readKey);
+    this.spliceByWriteKey.delete(splice.writeKey);
+    this.sendToManager({
+      type: "hub.splice_done",
+      transferId,
+      ok: result.ok,
+      bytes: result.bytes,
+      ...(result.sha256 ? { sha256: result.sha256 } : {}),
+      ...(result.error ? { error: result.error } : {}),
+    });
   }
 
   private onManagerSocketClose(connId: string): void {
@@ -1004,6 +1113,66 @@ export class HubServer {
       return;
     }
 
+    // Intercept Hub-spliced artifact transfer responses so file bytes never hit Manager.
+    if (frame.type === "artifact.get_res") {
+      const splice = this.spliceByReadKey.get(`${nodeId}:${frame.reqId}`);
+      if (splice) {
+        if (!frame.ok || typeof frame.contentBase64 !== "string") {
+          this.finishSplice(splice.transferId, {
+            ok: false,
+            bytes: 0,
+            error: frame.error || "Source node failed to read artifact",
+          });
+          return;
+        }
+        if (
+          splice.expectedSha256 &&
+          frame.sha256 &&
+          frame.sha256.toLowerCase() !== splice.expectedSha256.toLowerCase()
+        ) {
+          this.finishSplice(splice.transferId, {
+            ok: false,
+            bytes: 0,
+            error: `Source artifact sha256 mismatch (expected ${splice.expectedSha256}, got ${frame.sha256})`,
+          });
+          return;
+        }
+        this.sendToManager({
+          type: "hub.splice_progress",
+          transferId: splice.transferId,
+          bytes: frame.bytes ?? 0,
+        });
+        const writeFrame: Extract<NodeWireFrame, { type: "artifact.put" }> = {
+          ...splice.signedWriteInitFrame,
+          contentBase64: frame.contentBase64,
+          ...(splice.signedWriteInitFrame.sha256
+            ? {}
+            : frame.sha256
+              ? { sha256: frame.sha256 }
+              : {}),
+        };
+        if (!this.sendToNode(splice.toNodeId, writeFrame)) {
+          this.finishSplice(splice.transferId, {
+            ok: false,
+            bytes: 0,
+            error: `Target node "${splice.toNodeId}" disconnected during splice`,
+          });
+        }
+        return;
+      }
+    } else if (frame.type === "artifact.put_res") {
+      const splice = this.spliceByWriteKey.get(`${nodeId}:${frame.reqId}`);
+      if (splice) {
+        this.finishSplice(splice.transferId, {
+          ok: frame.ok,
+          bytes: frame.bytes ?? 0,
+          sha256: frame.sha256,
+          error: frame.error,
+        });
+        return;
+      }
+    }
+
     // Direct Hub-memory PTY splice: push PTY output straight to attached browser clients
     // without bouncing through Manager (survives Manager restarts!).
     if (frame.type === "pty.data") {
@@ -1112,6 +1281,16 @@ export class HubServer {
     const wasAuthed = node.authenticated;
     this.cleanupNode(nodeId);
     if (wasAuthed) {
+      // Abort any in-flight splice transfers touching this disconnected node.
+      for (const s of [...this.pendingSplices.values()]) {
+        if (s.fromNodeId === nodeId || s.toNodeId === nodeId) {
+          this.finishSplice(s.transferId, {
+            ok: false,
+            bytes: 0,
+            error: `Node "${nodeId}" disconnected during splice (${reason})`,
+          });
+        }
+      }
       this.sendToManager({
         type: "hub.node_offline",
         nodeId,

@@ -2036,7 +2036,12 @@ export function createProductToolsService(deps: ProductToolsServiceDeps): Produc
     const ref = parseResourceUri(rawUri);
     if (!ref) {
       throw new ProductToolRejectedError(
-        `invalid resource URI: ${rawUri}. Expected artifacts://, requirement://, workflow://, wiki://, project://, chat://, or agent://`,
+        `invalid resource URI: ${rawUri}. Expected artifacts://, requirement://, workflow://, wiki://, project://, chat://, agent://, or skill://`,
+      );
+    }
+    if (ref.hubId) {
+      throw new ProductToolRejectedError(
+        `cross-hub resource read is not yet enabled for remote hub "@${ref.hubId}" (${rawUri})`,
       );
     }
     const canonical = formatResourceUri(ref);
@@ -2108,6 +2113,16 @@ export function createProductToolsService(deps: ProductToolsServiceDeps): Produc
           throw new ProductToolRejectedError(`unknown agent: ${ref.agentId}`);
         }
         return { content: JSON.stringify({ uri: canonical, kind: "agent", agent: found }) };
+      }
+      case "skill": {
+        return {
+          content: JSON.stringify({
+            uri: canonical,
+            kind: "skill",
+            packId: ref.packId,
+            skillName: ref.skillName,
+          }),
+        };
       }
     }
   }

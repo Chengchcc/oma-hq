@@ -261,6 +261,8 @@ export const workflowExecution = sqliteTable(
     projectId: text("project_id").references(() => project.projectId, {
       onDelete: "set null",
     }),
+    /** ADR 0089 Phase D: optional execution-level node placement override (null = defer to project/agent). */
+    nodeId: text("node_id"),
     createdAt: integer("created_at", { mode: "number" }).notNull(),
     terminalAt: integer("terminal_at", { mode: "number" }),
   },
@@ -881,6 +883,10 @@ export const artifact = sqliteTable(
     ),
     agentId: text("agent_id"),
     projectId: text("project_id").references(() => project.projectId, { onDelete: "set null" }),
+    /** ADR 0089 Phase C: execution node holding this artifact's bytes ("local" or remote nodeId). */
+    nodeId: text("node_id").notNull().default("local"),
+    /** ADR 0089 Phase C: path on the remote node when nodeId != "local". */
+    nodePath: text("node_path"),
     createdAt: integer("created_at", { mode: "number" }).notNull(),
     updatedAt: integer("updated_at", { mode: "number" }).notNull(),
   },
@@ -1052,4 +1058,27 @@ export const nodePairingToken = sqliteTable(
     createdAt: integer("created_at", { mode: "number" }).notNull(),
   },
   (table) => [index("idx_node_pairing_expires").on(table.expiresAt)],
+);
+
+/** ADR 0089 Phase C: Idempotent cross-node artifact delivery audit log. */
+export const resourceDelivery = sqliteTable(
+  "resource_delivery",
+  {
+    id: text("id").primaryKey(),
+    resource: text("resource").notNull(),
+    sourceNode: text("source_node").notNull(),
+    targetNode: text("target_node").notNull(),
+    destPath: text("dest_path").notNull(),
+    status: text("status").notNull(), // pending | completed | failed
+    bytes: integer("bytes", { mode: "number" }).notNull().default(0),
+    sha256: text("sha256"),
+    actor: text("actor"),
+    error: text("error"),
+    createdAt: integer("created_at", { mode: "number" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    index("idx_resource_delivery_dedup").on(table.resource, table.targetNode, table.sha256),
+    index("idx_resource_delivery_created").on(table.createdAt),
+  ],
 );

@@ -228,6 +228,15 @@ export async function installFeatures(services: BackendServices): Promise<Instal
       db,
       labelResolver: entityLabels,
     }),
+    {
+      db,
+      nodeGateway,
+      ...(managerHubClient
+        ? {
+            spliceTransfer: (input) => managerHubClient!.spliceTransfer(input),
+          }
+        : {}),
+    },
   );
   void artifactService.backfill().catch((err: unknown) => {
     console.error("[artifacts] index backfill failed:", err instanceof Error ? err.message : err);

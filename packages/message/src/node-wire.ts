@@ -109,7 +109,19 @@ export const SIGNED_NODE_FRAME_TYPES = new Set([
   "workspace.status",
   "workspace.diff",
   "workspace.remove",
+  "artifact.put",
+  "artifact.get",
+  "artifact.list",
+  "artifact.delete",
 ] as const);
+
+export interface NodeArtifactEntry {
+  name: string;
+  path: string;
+  size: number;
+  isDir: boolean;
+  updatedAt: number;
+}
 
 export interface NodePtySessionSummary {
   sessionId: string;
@@ -275,6 +287,70 @@ export type NodeWireFrame =
       error?: string;
     }
   | {
+      type: "artifact.put";
+      reqId: string;
+      path: string;
+      /** Base64-encoded file bytes. May be omitted when Manager signs a Hub-spliced write frame that binds `sha256`. */
+      contentBase64?: string;
+      /** Lowercase hex SHA-256 digest of the raw bytes. When present, Node verifies exact digest match. */
+      sha256?: string;
+      /** Overwrite an existing file with different content (default false -> conflict). */
+      force?: boolean;
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "artifact.put_res";
+      reqId: string;
+      ok: boolean;
+      path?: string;
+      bytes?: number;
+      sha256?: string;
+      conflict?: boolean;
+      error?: string;
+    }
+  | {
+      type: "artifact.get";
+      reqId: string;
+      path: string;
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "artifact.get_res";
+      reqId: string;
+      ok: boolean;
+      path?: string;
+      contentBase64?: string;
+      bytes?: number;
+      sha256?: string;
+      error?: string;
+    }
+  | {
+      type: "artifact.list";
+      reqId: string;
+      dir: string;
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "artifact.list_res";
+      reqId: string;
+      ok: boolean;
+      entries?: NodeArtifactEntry[];
+      error?: string;
+    }
+  | {
+      type: "artifact.delete";
+      reqId: string;
+      path: string;
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "artifact.delete_res";
+      reqId: string;
+      ok: boolean;
+      deleted: boolean;
+      error?: string;
+    }
+  | {
       type: "git.inspect_res";
       reqId: string;
       isGitRepo: boolean;
@@ -354,6 +430,14 @@ const VALID_FRAME_TYPES = new Set<NodeWireFrame["type"]>([
   "workspace.diff_res",
   "workspace.remove",
   "workspace.remove_res",
+  "artifact.put",
+  "artifact.put_res",
+  "artifact.get",
+  "artifact.get_res",
+  "artifact.list",
+  "artifact.list_res",
+  "artifact.delete",
+  "artifact.delete_res",
   "mcp.http_req",
   "mcp.http_res",
   "mcp.http_chunk",

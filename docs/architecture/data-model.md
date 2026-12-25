@@ -1,16 +1,16 @@
 ---
 title: Data Model
-description: Authoritative catalog of all 35 SQLite tables in backend.db — domain groupings, semantic columns, partial unique indexes, idempotency keys, atomic transactions, and off-DB files
+description: Authoritative catalog of all 36 SQLite tables in backend.db — domain groupings, semantic columns, partial unique indexes, idempotency keys, atomic transactions, and off-DB files
 tags: [backend, data, sqlite, schema]
 ---
 
 # Data Model
 
-`backend.db` is the single SQLite database (`WAL` mode, `foreign_keys = ON`, file mode `0600`) for Product Backend. `apps/backend/src/infra/db/schema.ts` defines **35 `sqliteTable` tables** and is the sole schema source of truth. (`apps/lark-bot` maintains its own separate 10-table SQLite database per PA agent; see [Lark Surface](./lark-surface.md).)
+`backend.db` is the single SQLite database (`WAL` mode, `foreign_keys = ON`, file mode `0600`) for Product Backend. `apps/backend/src/infra/db/schema.ts` defines **36 `sqliteTable` tables** and is the sole schema source of truth. (`apps/lark-bot` maintains its own separate 10-table SQLite database per PA agent; see [Lark Surface](./lark-surface.md).)
 
 ## Authoritative files
 
-- `apps/backend/src/infra/db/schema.ts` — All 35 `sqliteTable` definitions and `drizzle-zod` select codecs
+- `apps/backend/src/infra/db/schema.ts` — All 36 `sqliteTable` definitions and `drizzle-zod` select codecs
 - `apps/backend/src/infra/sqlite/db.ts` — Database initialization and Drizzle migration runner
 - `apps/backend/src/infra/sqlite/db.test.ts` — Schema, dropped-table, and index assertions
 - `apps/backend/src/features/agent-run/adapter-sqlite-enqueue.ts` — Atomic `enqueueAndAcquire` transaction
@@ -19,7 +19,7 @@ tags: [backend, data, sqlite, schema]
 - `apps/backend/src/features/conversation/adapter-sqlite.ts` — Ledger, members, bookmarks, and cascade deletes
 - `apps/backend/src/features/agent-context/adapter-sqlite.ts` — Context tree, entries, and branch revision CAS
 
-## Table Inventory (35 Tables)
+## Table Inventory (36 Tables)
 
 ### Product Facts & Team State (9 tables)
 
@@ -84,12 +84,13 @@ tags: [backend, data, sqlite, schema]
 | `eval_case_result` | ADR 0085 per-case trial outcomes inside an `eval_run` (`result_id`, `eval_run_id` FK `CASCADE`, `case_id`, `trial_index`, linked `run_id` / `workflow_execution_id`, `passed`, `score`, `grader_results_json`, `active_duration_ms`, `tool_calls`, token/cost fields). |
 | `run_feedback` | ADR 0085 production human feedback & eval-flywheel records (`feedback_id`, `run_id`, `workflow_execution_id`, `rating`: `up \| down`, `tags_json`, `note`, `promoted_suite_id`, `promoted_case_id`). |
 
-### Execution Nodes & Relay (2 tables)
+### Execution Nodes & Relay (3 tables)
 
 | Table | Purpose & Key Semantics |
 |---|---|
 | `node` | ADR 0088 registered execution nodes (`node_id` PK, `name`, `kind`: `local \| remote`, `hostname`, `os`, `arch`, `version`, `token_hash`, `capabilities_json`, `harnesses_json`, `roots_json`, `max_concurrent_runs`, `status`: `online \| offline`, `last_seen_at`, `revoked_at`). |
 | `node_pairing_token` | ADR 0088 short-lived one-time pairing tokens (`token_id` PK, unique `token_hash`, `label`, `expires_at`, `used_at`, `used_by_node_id`). |
+| `resource_delivery` | ADR 0089 Phase C idempotent cross-node artifact delivery audit log (`id` PK, `resource`, `source_node`, `target_node`, `dest_path`, `status`: `pending \| completed \| failed`, `bytes`, `sha256`, `actor`, `error`). |
 
 ## Critical Unique Indexes & Idempotency Keys
 

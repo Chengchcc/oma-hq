@@ -589,6 +589,13 @@
       "when": 1798167834982,
       "tag": "0083_motionless_wendigo",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "6",
+      "when": 1798169830486,
+      "tag": "0084_silly_blizzard",
+      "breakpoints": true
     }
   ]
 }

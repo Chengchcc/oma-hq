@@ -56,6 +56,7 @@ const REF_KIND_LABELS: Record<ReferenceKind, string> = {
   project: "Ref kind: project",
   chat: "Ref kind: chat",
   agent: "Ref kind: agent",
+  skill: "Ref kind: skill",
 };
 
 /** One row of the `/` picker: a client command, or a skill the agent can load. */

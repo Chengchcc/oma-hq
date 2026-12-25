@@ -140,6 +140,8 @@ export function createSqliteArtifactIndexAdapter(deps: {
       ),
       agentId: source?.agentId ?? null,
       projectId: existsIn("project", "project_id", source?.projectId),
+      nodeId: meta.nodeId ?? "local",
+      nodePath: meta.nodePath ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -160,6 +162,8 @@ export function createSqliteArtifactIndexAdapter(deps: {
           workflowExecutionId: values.workflowExecutionId,
           agentId: values.agentId,
           projectId: values.projectId,
+          nodeId: values.nodeId,
+          nodePath: values.nodePath,
           updatedAt: values.updatedAt,
         },
       })
@@ -227,6 +231,8 @@ export function createSqliteArtifactIndexAdapter(deps: {
         ...(r.sha256 ? { sha256: r.sha256 } : {}),
         ...(source ? { source } : {}),
         ...(labels ? { labels } : {}),
+        nodeId: r.nodeId ?? "local",
+        ...(r.nodePath ? { nodePath: r.nodePath } : {}),
       };
     });
   }
@@ -235,14 +241,19 @@ export function createSqliteArtifactIndexAdapter(deps: {
     async put(input: ArtifactUploadInput) {
       const enriched = enrichSource(input.source);
       const meta = await inner.put({ ...input, source: enriched });
-      upsertRow(meta, enriched);
+      const withPlacement: ArtifactMeta = {
+        ...meta,
+        nodeId: input.nodeId ?? meta.nodeId ?? "local",
+        ...((input.nodePath ?? meta.nodePath) ? { nodePath: input.nodePath ?? meta.nodePath } : {}),
+      };
+      upsertRow(withPlacement, enriched);
       const labels = labelResolver?.labelsFor({
         agentId: enriched?.agentId,
         conversationId: enriched?.conversationId,
         requirementId: enriched?.requirementId,
         projectId: enriched?.projectId,
       });
-      return { ...meta, ...(labels ? { labels } : {}) };
+      return { ...withPlacement, ...(labels ? { labels } : {}) };
     },
     async get(ref) {
       return inner.get(ref);

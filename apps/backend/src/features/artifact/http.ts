@@ -3,6 +3,20 @@ import { HttpError } from "../../infra/errors.js";
 import type { ArtifactService } from "./service.js";
 
 export function artifactRoutes(service: ArtifactService) {
+  async function withRetryAfter<T>(
+    set: { headers: Record<string, string | number> },
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 503) {
+        set.headers["retry-after"] = "2";
+      }
+      throw err;
+    }
+  }
+
   return new Elysia({ prefix: "/api/artifacts" })
     .get(
       "/",
@@ -48,8 +62,8 @@ export function artifactRoutes(service: ArtifactService) {
     )
     .get(
       "/download",
-      async ({ query }) => {
-        return service.download(query.url);
+      async ({ query, set }) => {
+        return withRetryAfter(set, () => service.download(query.url));
       },
       {
         query: t.Object({ url: t.String({ minLength: 1 }) }),
@@ -58,8 +72,8 @@ export function artifactRoutes(service: ArtifactService) {
     .get(
       // Raw bytes endpoint for <img src="/api/bff/api/artifacts/raw?url=..."> (precedes "/:url").
       "/raw",
-      async ({ query }) => {
-        const file = await service.download(query.url);
+      async ({ query, set }) => {
+        const file = await withRetryAfter(set, () => service.download(query.url));
         const bytes =
           file.encoding === "base64"
             ? Buffer.from(file.content, "base64")
@@ -97,10 +111,57 @@ export function artifactRoutes(service: ArtifactService) {
       },
     )
     .get(
+      // Must precede "/:url" — ADR 0089 Phase C delivery audit log.
+      "/deliveries",
+      async ({ query }) => {
+        const limit = query.limit ? Number(query.limit) : undefined;
+        return {
+          deliveries: await service.listDeliveries({
+            ...(query.resource ? { resource: query.resource } : {}),
+            ...(query.targetNode ? { targetNode: query.targetNode } : {}),
+            ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+          }),
+        };
+      },
+      {
+        query: t.Object({
+          resource: t.Optional(t.String()),
+          targetNode: t.Optional(t.String()),
+          limit: t.Optional(t.String()),
+        }),
+      },
+    )
+    .post(
+      // Must precede "/:url" — ADR 0089 Phase C explicit cross-node artifact delivery.
+      "/deliver",
+      async ({ body, set }) => {
+        const delivery = await withRetryAfter(set, () =>
+          service.deliver({
+            artifactUrl: body.artifactUrl,
+            toNode: body.toNode,
+            destPath: body.destPath,
+            force: body.force,
+            actor: body.actor,
+          }),
+        );
+        set.status = delivery.reused ? 200 : 201;
+        return { delivery };
+      },
+      {
+        body: t.Object({
+          artifactUrl: t.String({ minLength: 1 }),
+          toNode: t.String({ minLength: 1 }),
+          destPath: t.String({ minLength: 1 }),
+          force: t.Optional(t.Boolean()),
+          actor: t.Optional(t.String()),
+        }),
+      },
+    )
+    .get(
       "/:url",
-      async ({ params }) => {
+      async ({ params, set }) => {
         const url = decodeURIComponent(params.url);
-        return service.download(url);
+        return withRetryAfter(set, () => service.download(url));
       },
       {
         params: t.Object({ url: t.String() }),

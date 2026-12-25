@@ -86,6 +86,47 @@ describe("hub-wire Ed25519 signing and protocol", () => {
     expect(verifyNodeFrame(rotated, { expectedNodeId: "node_a", pubKeys, nowMs: now }).ok).toBe(
       true,
     );
+
+    // ADR 0090 Phase 4: artifact.put with sha256 excludes contentBase64 from the Ed25519
+    // preimage so Hub can splice bytes while Manager cryptographically binds path + sha256 + force.
+    const writeInit = signNodeFrame(
+      {
+        type: "artifact.put",
+        reqId: "art_1",
+        path: "/tmp/out.bin",
+        sha256: "abc123",
+        force: false,
+      },
+      { nodeId: "node_b", keyPair: kp1, nowMs: now },
+    );
+    const spliced = {
+      ...writeInit,
+      contentBase64: Buffer.from("hello").toString("base64"),
+    };
+    expect(verifyNodeFrame(spliced, { expectedNodeId: "node_b", pubKeys, nowMs: now }).ok).toBe(
+      true,
+    );
+    // Tampering with path or sha256 still invalidates the signature!
+    expect(
+      verifyNodeFrame(
+        { ...spliced, path: "/tmp/evil.bin" },
+        {
+          expectedNodeId: "node_b",
+          pubKeys,
+          nowMs: now,
+        },
+      ).ok,
+    ).toBe(false);
+    expect(
+      verifyNodeFrame(
+        { ...spliced, sha256: "tampered" },
+        {
+          expectedNodeId: "node_b",
+          pubKeys,
+          nowMs: now,
+        },
+      ).ok,
+    ).toBe(false);
   });
 
   test("signs and verifies short-lived Hub tickets with expiry and tamper checks", () => {

@@ -31,6 +31,8 @@ export interface WorkflowExecutionRow {
   requirementId?: string | null;
   conversationId?: string | null;
   projectId?: string | null;
+  /** ADR 0089 Phase D: optional execution-level node placement override. */
+  nodeId?: string | null;
   /** ADR 0082 D5: optional human-readable display names attached at the read boundary. */
   labels?: EntityLabels;
   createdAt: number;
@@ -79,6 +81,7 @@ export interface CreateWorkflowExecutionInput {
   requirementId?: string | null;
   conversationId?: string | null;
   projectId?: string | null;
+  nodeId?: string | null;
   createdAt?: number;
 }
 

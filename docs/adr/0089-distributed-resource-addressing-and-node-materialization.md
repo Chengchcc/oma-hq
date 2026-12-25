@@ -1,6 +1,6 @@
 # ADR 0089: 分布式资源寻址（Hub 前缀 URL）与节点物化（MCP / Projects / Artifacts / Skills / Workflow）
 
-- **状态**：Accepted / Partially Implemented（2026-12-25 已落地 D6 Skill 同步重写 `skillRoots`、D3 节点级 MCP `nodeId` 与 Web 机器选择、D9 `roots` `:ro/:rw` 硬边界、Phase B `project.node_id`/`local_path` 迁移与 `workspace.*` 远端只读/写转发；`@hub` URI、Artifact 交付与 Workflow 放置待续）
+- **状态**：Implemented（2026-12-25 全 4 期落地：Phase A `@<hubId>/` 前缀 URI 与 `skill://` 语法、D6 `skill.sync` 哈希缓存与远程 `skillRoots` 重写、D3 节点级 MCP `nodeId` 与 Web 机器选择、D9 `roots` `:ro/:rw` 硬边界、Phase B `project.node_id`/`local_path` 与 `workspace.*` 远端转发、Phase C `artifact.node_id`/`node_path` + `resource_delivery` 幂等交付与 503 `Retry-After` 远端下载转发、Phase D `workflow_execution.node_id` 节点放置与派发优先级；多 Hub 联邦待后续 ADR）
 - **日期**：2026-12-24
 - **相关**：[ADR 0088](./0088-hub-relay-and-remote-nodes.md)、[ADR 0090](./0090-three-process-node-hub-manager.md)、[ADR 0022](./0022-mcp-catalog-and-knowledge-packs.md)、[ADR 0023](./0023-project-worktree-workspace.md)、[ADR 0076](./0076-project-push-agent-branches.md)、[ADR 0077](./0077-requirement-owns-the-workspace.md)、[ADR 0083](./0083-coding-workspace-herdr-dual-view.md)、[单一本体 URI 语法](../../packages/api-contract/src/resource-uri.ts)
 
