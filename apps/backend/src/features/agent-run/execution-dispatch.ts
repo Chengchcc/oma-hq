@@ -220,9 +220,13 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
     // .mcp.json (forged product-tools server, run-token exfil) never mounts.
     const mcpBridge =
       (await deps.rewriteWorkspaceBridge?.(run.agentId, workspace.root)) ?? undefined;
+    // ADR 0090 D7: freeze target execution node once before span meta + spawn.
+    const resolvedNodeId = (await deps.resolveNodeId?.(run)) ?? undefined;
     // ADR 0087: the persona version must be read before the child starts;
     // telemetry is best-effort and never blocks the run.
-    if (deps.recordRunSpanMeta) await deps.recordRunSpanMeta(run).catch(() => {});
+    if (deps.recordRunSpanMeta) {
+      await deps.recordRunSpanMeta(run, resolvedNodeId).catch(() => {});
+    }
     // Hydrate artifact-backed image blocks on demand (e.g. direct URL sends or replays).
     let hydratedInput = input;
     if (deps.hydrateImageUrl && Array.isArray(input.message.blocks)) {
@@ -247,7 +251,6 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
         hydratedInput = { ...input, message: { ...input.message, blocks } };
       }
     }
-    const resolvedNodeId = (await deps.resolveNodeId?.(run)) ?? undefined;
     const segment = await backend.execute(
       buildRunInput(
         run,

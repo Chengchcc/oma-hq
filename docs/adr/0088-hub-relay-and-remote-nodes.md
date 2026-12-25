@@ -2,7 +2,7 @@
 
 - **状态**：Accepted for Phase 1（2026-12-23 定稿）
 - **日期**：2026-12-23
-- **相关**：[设计哲学](../architecture/design-philosophy.md)、[ADR 0030](./0030-control-plane-positioning.md)、[ADR 0040](./0040-run-contract-acp-surface-contract-ahp.md)、[ADR 0077](./0077-requirement-owns-the-workspace.md)、[ADR 0083](./0083-coding-workspace-herdr-dual-view.md)
+- **相关**：[设计哲学](../architecture/design-philosophy.md)、[ADR 0030](./0030-control-plane-positioning.md)、[ADR 0040](./0040-run-contract-acp-surface-contract-ahp.md)、[ADR 0077](./0077-requirement-owns-the-workspace.md)、[ADR 0083](./0083-coding-workspace-herdr-dual-view.md)、[ADR 0089](./0089-distributed-resource-addressing-and-node-materialization.md)、[ADR 0090](./0090-three-process-node-hub-manager.md)
 
 ## 1. 背景与核心问题
 
@@ -140,7 +140,7 @@
 - **接口现状（以代码为准）**：可观测接口是 `/api/ops/*`（`system-metrics`、`surfaces`、`agents/:id/runtime`）、`/api/telemetry/summary|digest`、`/api/agent-runs/:runId/telemetry|trace`；**没有** `/api/observability/*`。
 - **缓冲与续传现状**：Node 侧本地缓冲目前只有 PTY 的进程内 `SpoolBuffer`（供 `pty.attach` 回放）；`sysmon` 与运行事件**没有**持久缓冲或重连续传，D4 的 `rpc.resume` 尚未实现——「离线缓存、重连补发」属规划项而非现状。
 - **与外部可观测对接**：未来若接 Prometheus / OpenTelemetry，导出发生在 Manager（多一个 exporter），Hub 不参与。
-- **拆分前后**：当前 Hub + Manager 同进程、共享 SQLite，所以分界只是模块边界；真拆成两个进程时，Hub 只保留接入/校验/转发，节点配对令牌校验要么走 Manager RPC，要么 Hub 保留对 `node` / `node_pairing_token` 的受限 DB 访问。
+- **拆分前后**：当前 Hub + Manager 同进程、共享 SQLite，所以分界只是模块边界；拆成独立进程后的详细边界、Zero-DB 约束与控制面协议见 [ADR 0090](./0090-three-process-node-hub-manager.md)（ADR 0090 明确废止 Hub 直连 SQLite 的退路，改为握手期 RPC 鉴权与短时票据验签）。
 
 ### D9 术语澄清：Hub / Manager / Node / Surfaces（与 herdr 类比、当前落地与多 Hub 演进）
 
@@ -170,7 +170,7 @@
 #### 2. Hub 与 Manager 的区别（当前与未来）
 
 - **当前**：Hub 与 Manager 是同一个 `apps/backend` 进程里的两个逻辑职责，共享一个 SQLite 文件。**Hub 目前确实会读写 SQLite**——`features/nodes/service.ts` 的节点注册表、配对 Token、吊销都直接读写 `node` / `node_pairing_token`。D1 给 Hub 的铁律只有三条：**零模型调用、零子进程执行、不直连工作区磁盘**。
-- **为什么仍要分**：安全边界（公网暴露面只有接入层）、可演进（换接入协议/加 WS 集群不动业务）、代码结构（`features/nodes/` 属 Hub，业务功能属 Manager）。Phase 3 才考虑真拆成独立薄 Hub 进程；拆时节点配对令牌校验要么走 Manager RPC，要么 Hub 保留对 `node` / `node_pairing_token` 的受限 DB 访问。
+- **为什么仍要分**：安全边界（公网暴露面只有接入层）、可演进（换接入协议/加 WS 集群不动业务）、代码结构（`features/nodes/` 属 Hub，业务功能属 Manager）。独立三进程拆分的详细方案与 Zero-DB / Ed25519 验签约束见 [ADR 0090](./0090-three-process-node-hub-manager.md)。
 
 #### 3. 与 herdr 的类比
 

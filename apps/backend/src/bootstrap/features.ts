@@ -28,7 +28,10 @@ import { createMcpRuntimeStatusStore } from "../features/mcp/index.js";
 import {
   createNodeGateway,
   createNodeService,
+  loadOrCreateManagerKeys,
+  type ManagerHubClient,
   startLocalNodeUdsBridge,
+  startManagerHubClient,
 } from "../features/nodes/index.js";
 import type {
   ProductToolsService,
@@ -78,6 +81,7 @@ export interface InstalledFeatures {
   agentRunExecution: AgentRunExecutionService;
   productTools: ProductToolsService;
   workflowExecutionService: WorkflowExecutionService;
+  bindHubHttpHandler(fn: (req: Request) => Promise<Response> | Response): void;
 
   prepare(): Promise<void>;
   start(): Promise<void>;
@@ -114,12 +118,31 @@ export async function installFeatures(services: BackendServices): Promise<Instal
 
   // ─── 2. Proposals & Agent Service ───────────────────────────
   const proposalSvc = createProposalService({ port: sqliteProposalAdapter(db), idGen: ulid });
-  const nodeSvc = createNodeService(services.db);
+  const managerKeys = loadOrCreateManagerKeys(config.dataDir);
+  const nodeSvc = createNodeService(services.db, {
+    managerPubKeys: () => managerKeys.publicKeys(),
+  });
   nodeSvc.ensureLocalNode();
   const nodeGateway = createNodeGateway(nodeSvc, {
     mcpUpstreamUrl: config.productToolsMcpUrl,
+    managerKeyPair: managerKeys.activeKeyPair(),
   });
   const localNodeBridge = startLocalNodeUdsBridge(nodeGateway);
+  let hubHttpHandler: ((req: Request) => Promise<Response> | Response) | null = null;
+  let managerHubClient: ManagerHubClient | null = null;
+  if (config.hubSocketPath || config.hubWsUrl) {
+    managerHubClient = startManagerHubClient({
+      ...(config.hubSocketPath ? { socketPath: config.hubSocketPath } : {}),
+      ...(config.hubWsUrl ? { hubWsUrl: config.hubWsUrl } : {}),
+      keyPair: managerKeys.activeKeyPair(),
+      nodeSvc,
+      nodeGateway,
+      handleHttpRequest: (req) =>
+        hubHttpHandler
+          ? hubHttpHandler(req)
+          : new Response("Manager HTTP handler not ready", { status: 503 }),
+    });
+  }
 
   const busyGuard: { check: ((agentId: string) => void) | undefined } = { check: undefined };
   const workspaceLocks = createWorkspaceLockRegistry();
@@ -693,6 +716,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     larkBotRegistry,
     closeMcpServers,
     closeSandboxProxy: async () => {
+      managerHubClient?.stop();
       localNodeBridge?.stop();
       nodeGateway.dispose();
       await sandboxProxy?.close();
@@ -747,6 +771,7 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     servedModelKnowledge,
     nodeSvc,
     nodeGateway,
+    signPtyTicket: (opts) => managerKeys.signPtyTicket(opts),
   });
 
   await seedDefaultTeamAndWorkflows({ config, agentSvc, codingAgentCatalog });
@@ -775,6 +800,9 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     agentRunExecution,
     productTools,
     workflowExecutionService,
+    bindHubHttpHandler(fn: (req: Request) => Promise<Response> | Response) {
+      hubHttpHandler = fn;
+    },
     prepare,
     start,
     dispose,

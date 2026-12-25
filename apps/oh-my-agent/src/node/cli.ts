@@ -1,7 +1,11 @@
 import { existsSync, openSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
-import { parseNodeWireFrame, serializeNodeWireFrame } from "@chengchenccc/message";
+import {
+  type Ed25519PublicKeyEntry,
+  parseNodeWireFrame,
+  serializeNodeWireFrame,
+} from "@chengchenccc/message";
 import {
   clearLinkConfig,
   ensureNodeDir,
@@ -303,6 +307,9 @@ export async function runNodeCommand(argv: readonly string[]): Promise<number> {
       roots: flags.roots.length > 0 ? flags.roots : (linkCfg?.roots ?? []),
       maxConcurrentRuns: flags.maxRuns ?? linkCfg?.maxConcurrentRuns ?? 4,
       paths,
+      ...(linkCfg?.managerPubKeys && linkCfg.managerPubKeys.length > 0
+        ? { managerPubKeys: linkCfg.managerPubKeys }
+        : {}),
     });
     daemon.startUds();
 
@@ -415,6 +422,7 @@ export async function runLinkCommand(argv: readonly string[]): Promise<number> {
       nodeId: string;
       nodeToken: string;
       name?: string;
+      managerPubKeys?: Ed25519PublicKeyEntry[];
     };
     saveLinkConfig(paths, {
       hubUrl: base,
@@ -424,6 +432,9 @@ export async function runLinkCommand(argv: readonly string[]): Promise<number> {
       roots: flags.roots,
       maxConcurrentRuns: flags.maxRuns ?? 4,
       pairedAt: Date.now(),
+      ...(Array.isArray(data.managerPubKeys) && data.managerPubKeys.length > 0
+        ? { managerPubKeys: data.managerPubKeys }
+        : {}),
     });
     process.stdout.write(
       `Paired "${data.name || nodeName}" (${data.nodeId}) with ${base}.\n` +

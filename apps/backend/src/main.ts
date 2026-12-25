@@ -24,6 +24,7 @@ const services = createBackendServices(config);
 const installed = await installFeatures(services);
 
 const app = createApp(config.authToken, installed.featureSet);
+installed.bindHubHttpHandler((req) => app.handle(req));
 const server = createServer(config, app);
 
 // ─── Start ────────────────────────────────────────────────────

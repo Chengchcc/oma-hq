@@ -1,6 +1,10 @@
 import { existsSync } from "node:fs";
+import { SpoolBuffer } from "@chengchenccc/message";
 import { isPathAllowed } from "./config.js";
 import type { ActiveManagedProcessRef } from "./sysmon.js";
+
+const ACP_SPOOL_MAX_BYTES = 512 * 1024;
+const EXITED_SPOOL_TTL_MS = 90_000;
 
 export interface AcpSpawnRequest {
   streamId: string;
@@ -13,7 +17,7 @@ export interface AcpSpawnRequest {
 
 export interface AcpHostCallbacks {
   onSpawned: (streamId: string, pid: number) => void;
-  onStdoutLine: (streamId: string, line: string) => void;
+  onStdoutLine: (streamId: string, line: string, seq: number) => void;
   onStderrChunk: (streamId: string, chunk: string) => void;
   onExit: (streamId: string, code: number | null, signal: string | null, error?: string) => void;
 }
@@ -25,6 +29,21 @@ interface ManagedAcpProc {
   proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   startedAt: number;
   alive: boolean;
+  spool: SpoolBuffer;
+}
+
+interface ExitedAcpSpool {
+  spool: SpoolBuffer;
+  code: number | null;
+  signal: string | null;
+  exitedAt: number;
+}
+
+export interface AcpResumeResult {
+  streamId: string;
+  truncated: boolean;
+  chunks: Array<{ seq: number; data: string }>;
+  exited?: { code: number | null; signal: string | null };
 }
 
 /**
@@ -34,6 +53,7 @@ interface ManagedAcpProc {
  */
 export class AcpHost {
   private readonly procs = new Map<string, ManagedAcpProc>();
+  private readonly exitedSpools = new Map<string, ExitedAcpSpool>();
   private readonly roots: readonly string[];
   private readonly maxConcurrentRuns: number;
   private readonly callbacks: AcpHostCallbacks;
@@ -95,8 +115,10 @@ export class AcpHost {
       proc,
       startedAt: Date.now(),
       alive: true,
+      spool: new SpoolBuffer(ACP_SPOOL_MAX_BYTES),
     };
     this.procs.set(req.streamId, managed);
+    this.exitedSpools.delete(req.streamId);
     this.callbacks.onSpawned(req.streamId, proc.pid);
 
     void this.pumpStdout(managed);
@@ -104,7 +126,15 @@ export class AcpHost {
     void proc.exited.then((code) => {
       managed.alive = false;
       this.procs.delete(req.streamId);
-      this.callbacks.onExit(req.streamId, typeof code === "number" ? code : null, proc.signalCode);
+      const exitCode = typeof code === "number" ? code : null;
+      this.pruneExitedSpools();
+      this.exitedSpools.set(req.streamId, {
+        spool: managed.spool,
+        code: exitCode,
+        signal: proc.signalCode,
+        exitedAt: Date.now(),
+      });
+      this.callbacks.onExit(req.streamId, exitCode, proc.signalCode);
     });
 
     return proc.pid;
@@ -144,9 +174,47 @@ export class AcpHost {
     return out;
   }
 
+  resume(streams: ReadonlyArray<{ streamId: string; lastSeq: number }>): AcpResumeResult[] {
+    this.pruneExitedSpools();
+    const results: AcpResumeResult[] = [];
+    for (const req of streams) {
+      const active = this.procs.get(req.streamId);
+      if (active) {
+        const replayed = active.spool.since(req.lastSeq);
+        results.push({
+          streamId: req.streamId,
+          truncated: replayed.truncated,
+          chunks: replayed.chunks,
+        });
+        continue;
+      }
+      const exited = this.exitedSpools.get(req.streamId);
+      if (exited) {
+        const replayed = exited.spool.since(req.lastSeq);
+        results.push({
+          streamId: req.streamId,
+          truncated: replayed.truncated,
+          chunks: replayed.chunks,
+          exited: { code: exited.code, signal: exited.signal },
+        });
+      }
+    }
+    return results;
+  }
+
   disposeAll(): void {
     for (const id of [...this.procs.keys()]) {
       this.kill(id, "SIGTERM");
+    }
+    this.exitedSpools.clear();
+  }
+
+  private pruneExitedSpools(): void {
+    const cutoff = Date.now() - EXITED_SPOOL_TTL_MS;
+    for (const [id, entry] of this.exitedSpools) {
+      if (entry.exitedAt < cutoff) {
+        this.exitedSpools.delete(id);
+      }
     }
   }
 
@@ -164,14 +232,16 @@ export class AcpHost {
           const line = buffer.slice(0, nl).replace(/\r$/, "");
           buffer = buffer.slice(nl + 1);
           if (line.length > 0) {
-            this.callbacks.onStdoutLine(managed.streamId, line);
+            const seq = managed.spool.append(line);
+            this.callbacks.onStdoutLine(managed.streamId, line, seq);
           }
           nl = buffer.indexOf("\n");
         }
       }
       const tail = (buffer + decoder.decode()).trim();
       if (tail.length > 0) {
-        this.callbacks.onStdoutLine(managed.streamId, tail);
+        const seq = managed.spool.append(tail);
+        this.callbacks.onStdoutLine(managed.streamId, tail, seq);
       }
     } catch {
       // stream closed on kill/exit

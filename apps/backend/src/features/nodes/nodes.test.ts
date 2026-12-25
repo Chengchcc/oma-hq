@@ -6,6 +6,7 @@ import {
   parseNodeWireFrame,
   serializeNodeWireFrame,
 } from "@chengchenccc/message";
+import { generateEd25519KeyPair, verifyNodeFrame } from "@chengchenccc/message/node";
 import { createApp } from "../../app.js";
 import { openDb } from "../../infra/sqlite/db.js";
 import { setupTestApp, TOKEN } from "../../testing/app-harness.js";
@@ -495,6 +496,263 @@ describe("NodeGateway MCP reverse tunnel", () => {
     } finally {
       gw.dispose();
       upstream.stop(true);
+    }
+  });
+
+  test("closes half-open node connection on pong timeout and marks node offline", async () => {
+    const db = openDb(":memory:");
+    const svc = createNodeService(db);
+    const gw = createNodeGateway(svc, { heartbeatIntervalMs: 25, pongTimeoutMs: 60 });
+    const { token } = svc.createPairingToken({
+      label: "pong-timeout",
+      hubPublicUrl: "http://127.0.0.1:3000",
+    });
+    const paired = svc.pairNode({ token, name: "Silent Box", os: "linux", arch: "x64" });
+
+    let closeCode: number | undefined;
+    let closeReason: string | undefined;
+    const events: string[] = [];
+    gw.onLinkEvent((ev) => {
+      if (ev.nodeId === paired.nodeId) events.push(`${ev.kind}:${ev.reason ?? ""}`);
+    });
+    const sock: NodeSocketLike = {
+      send() {
+        // intentionally ignore node.ping -> never reply node.pong
+      },
+      close(code, reason) {
+        closeCode = code;
+        closeReason = reason;
+      },
+    };
+    try {
+      gw.handleSocketOpen(paired.nodeId, sock);
+      expect(gw.isNodeOnline(paired.nodeId)).toBe(true);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(gw.isNodeOnline(paired.nodeId)).toBe(false);
+      expect(closeCode).toBe(4008);
+      expect(closeReason).toBe("pong timeout");
+      expect(events.some((e) => e.startsWith("interrupted:pong timeout"))).toBe(true);
+    } finally {
+      gw.dispose();
+    }
+  });
+
+  test("sends rpc.resume on reconnect and deduplicates replayed acp.stdout frames", async () => {
+    const db = openDb(":memory:");
+    const svc = createNodeService(db);
+    const gw = createNodeGateway(svc, { reconnectGraceMs: 5_000 });
+    const { token } = svc.createPairingToken({
+      label: "resume-box",
+      hubPublicUrl: "http://127.0.0.1:3000",
+    });
+    const paired = svc.pairNode({ token, name: "Resume Box", os: "darwin", arch: "arm64" });
+
+    const sent1: NodeWireFrame[] = [];
+    const sock1: NodeSocketLike = {
+      send(raw) {
+        const parsed = parseNodeWireFrame(raw);
+        if (parsed) sent1.push(parsed);
+      },
+      close() {},
+    };
+    const sent2: NodeWireFrame[] = [];
+    const sock2: NodeSocketLike = {
+      send(raw) {
+        const parsed = parseNodeWireFrame(raw);
+        if (parsed) sent2.push(parsed);
+      },
+      close() {},
+    };
+
+    try {
+      gw.handleSocketOpen(paired.nodeId, sock1);
+      const transport = gw.spawnAcp(paired.nodeId, {
+        harnessKey: "oma",
+        argv: ["oma", "--mode", "acp"],
+        cwd: "/tmp",
+      });
+      const spawnFrame = sent1.find((f) => f.type === "acp.spawn");
+      expect(spawnFrame?.type).toBe("acp.spawn");
+      const streamId = spawnFrame?.type === "acp.spawn" ? spawnFrame.streamId : "";
+
+      const received: unknown[] = [];
+      const reader = transport.stream.readable.getReader();
+      const pump = (async () => {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          received.push(value);
+        }
+      })();
+
+      // Line 1 delivered before transient disconnect.
+      gw.handleSocketMessage(
+        paired.nodeId,
+        serializeNodeWireFrame({
+          type: "acp.stdout",
+          streamId,
+          seq: 1,
+          line: JSON.stringify({ jsonrpc: "2.0", method: "m1" }),
+        }),
+      );
+
+      // Transient disconnect -> reconnect with new socket -> send node.hello.
+      gw.handleSocketClose(paired.nodeId, sock1, "wifi drop");
+      gw.handleSocketOpen(paired.nodeId, sock2);
+      gw.handleSocketMessage(
+        paired.nodeId,
+        serializeNodeWireFrame({
+          type: "node.hello",
+          protocolVersion: NODE_PROTOCOL_VERSION,
+          nodeId: paired.nodeId,
+          name: "Resume Box",
+          hostname: "mac",
+          os: "darwin",
+          arch: "arm64",
+          version: "0.2.0",
+          capabilities: ["acp"],
+          harnesses: [],
+          roots: [],
+          maxConcurrentRuns: 4,
+        }),
+      );
+
+      const resumeFrame = sent2.find((f) => f.type === "rpc.resume");
+      expect(resumeFrame).toEqual({
+        type: "rpc.resume",
+        streams: [{ streamId, lastSeq: 1 }],
+      });
+
+      // Duplicate seq 1 must be ignored; seq 2 delivered; exit resolves transport.
+      gw.handleSocketMessage(
+        paired.nodeId,
+        serializeNodeWireFrame({
+          type: "acp.stdout",
+          streamId,
+          seq: 1,
+          line: JSON.stringify({ jsonrpc: "2.0", method: "m1" }),
+        }),
+      );
+      gw.handleSocketMessage(
+        paired.nodeId,
+        serializeNodeWireFrame({
+          type: "acp.stdout",
+          streamId,
+          seq: 2,
+          line: JSON.stringify({ jsonrpc: "2.0", method: "m2" }),
+        }),
+      );
+      gw.handleSocketMessage(
+        paired.nodeId,
+        serializeNodeWireFrame({ type: "acp.exit", streamId, code: 0 }),
+      );
+
+      const code = await transport.exit;
+      await pump;
+      expect(code).toBe(0);
+      expect(received).toEqual([
+        { jsonrpc: "2.0", method: "m1" },
+        { jsonrpc: "2.0", method: "m2" },
+      ]);
+    } finally {
+      gw.dispose();
+    }
+  });
+
+  test("HTTP endpoints expose Manager public keys and mint signed Ed25519 PTY tickets", async () => {
+    const app = await setupTestApp();
+    try {
+      const pkRes = await app.app.handle(
+        new Request("http://localhost/api/nodes/public-keys", {
+          headers: { "x-auth-token": TOKEN },
+        }),
+      );
+      expect(pkRes.status).toBe(200);
+      const pkBody = (await pkRes.json()) as {
+        publicKeys: Array<{ kid: string; pubKey: string }>;
+      };
+      expect(pkBody.publicKeys.length).toBeGreaterThanOrEqual(1);
+
+      const ticketRes = await app.app.handle(
+        new Request("http://localhost/api/nodes/local/pty-ticket", {
+          method: "POST",
+          headers: { "x-auth-token": TOKEN, "content-type": "application/json" },
+          body: JSON.stringify({ terminalId: "term_demo", sessionId: "term_demo" }),
+        }),
+      );
+      expect(ticketRes.status).toBe(200);
+      const ticketBody = (await ticketRes.json()) as { ticket: string; expiresInMs: number };
+      expect(ticketBody.ticket).toContain(".");
+      expect(ticketBody.expiresInMs).toBe(60_000);
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  test("signs acp.spawn, pty.open, and git.inspect with Manager Ed25519 key and returns managerPubKeys on pair", async () => {
+    const db = openDb(":memory:");
+    const kp = generateEd25519KeyPair("mgr-test");
+    const pubKeys = [{ kid: kp.kid, pubKey: kp.pubKey }];
+    const svc = createNodeService(db, { managerPubKeys: () => pubKeys });
+    const gw = createNodeGateway(svc, { managerKeyPair: kp });
+
+    const { token } = svc.createPairingToken({
+      label: "signed-box",
+      hubPublicUrl: "http://127.0.0.1:3000",
+    });
+    const paired = svc.pairNode({ token, name: "Signed Box", os: "darwin", arch: "arm64" });
+    expect(paired.managerPubKeys).toEqual(pubKeys);
+    expect(svc.getManagerPublicKeys()).toEqual(pubKeys);
+
+    const sent: NodeWireFrame[] = [];
+    const sock: NodeSocketLike = {
+      send(raw) {
+        const parsed = parseNodeWireFrame(raw);
+        if (parsed) sent.push(parsed);
+      },
+      close() {},
+    };
+    try {
+      gw.handleSocketOpen(paired.nodeId, sock);
+      const transport = gw.spawnAcp(paired.nodeId, {
+        harnessKey: "oma",
+        argv: ["oma", "--mode", "acp"],
+        cwd: "/tmp",
+      });
+      gw.openRemotePty(
+        paired.nodeId,
+        { sessionId: "pty-signed", cwd: "/tmp", cols: 80, rows: 24 },
+        { onData() {}, onExit() {} },
+      );
+      const gitPromise = gw.inspectRemoteGit(paired.nodeId, "/tmp", 1_000).catch(() => null);
+
+      const acpFrame = sent.find((f) => f.type === "acp.spawn");
+      const ptyFrame = sent.find((f) => f.type === "pty.open");
+      const gitFrame = sent.find((f) => f.type === "git.inspect");
+      expect(acpFrame?.type).toBe("acp.spawn");
+      expect(ptyFrame?.type).toBe("pty.open");
+      expect(gitFrame?.type).toBe("git.inspect");
+
+      if (acpFrame?.type === "acp.spawn") {
+        expect(verifyNodeFrame(acpFrame, { expectedNodeId: paired.nodeId, pubKeys })).toEqual({
+          ok: true,
+        });
+      }
+      if (ptyFrame?.type === "pty.open") {
+        expect(verifyNodeFrame(ptyFrame, { expectedNodeId: paired.nodeId, pubKeys })).toEqual({
+          ok: true,
+        });
+      }
+      if (gitFrame?.type === "git.inspect") {
+        expect(verifyNodeFrame(gitFrame, { expectedNodeId: paired.nodeId, pubKeys })).toEqual({
+          ok: true,
+        });
+      }
+      transport.kill();
+      gw.dispose();
+      await gitPromise;
+    } finally {
+      gw.dispose();
     }
   });
 });

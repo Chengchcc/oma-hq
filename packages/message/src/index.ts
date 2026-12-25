@@ -40,6 +40,22 @@ export {
   mergeMessageRevision,
   systemMessageId,
 } from "./helpers.js";
+export {
+  canonicalJson,
+  DEFAULT_SIGNATURE_MAX_SKEW_MS,
+  DEFAULT_TICKET_TTL_MS,
+  type Ed25519KeyPair,
+  type Ed25519PublicKeyEntry,
+  HUB_PROTOCOL_VERSION,
+  type HubTicketPayload,
+  type HubWireFrame,
+  type NodeOnlineSnapshot,
+  NonceReplayGuard,
+  type PtyBindingSummary,
+  parseHubWireFrame,
+  type SignableNodeFrame,
+  serializeHubWireFrame,
+} from "./hub-wire.js";
 export type {
   Message,
   MessageAuthor,
@@ -51,8 +67,12 @@ export type {
 } from "./message.js";
 export {
   NODE_CAPABILITIES,
+  NODE_DEFAULT_HEARTBEAT_MS,
+  NODE_DEFAULT_METRICS_MS,
+  NODE_DEFAULT_PONG_TIMEOUT_MS,
   NODE_PROTOCOL_VERSION,
   type NodeCapability,
+  type NodeCommandSignature,
   type NodeHarnessInfo,
   type NodeHostKind,
   type NodeManagedProcessInfo,
@@ -63,6 +83,7 @@ export {
   type NodeSysMetrics,
   type NodeWireFrame,
   parseNodeWireFrame,
+  SIGNED_NODE_FRAME_TYPES,
   SpoolBuffer,
   type SpoolChunk,
   serializeNodeWireFrame,

@@ -5,6 +5,10 @@ import { parseEnv } from "@chengchenccc/config";
 export interface BackendConfig {
   port: number;
   host: string;
+  /** ADR 0090: optional standalone Hub control-plane WebSocket URL (`wss://<hub>/ws/manager`). */
+  hubWsUrl?: string;
+  /** ADR 0090: optional local standalone Hub Unix socket (`~/.oma/hub/manager.sock`). */
+  hubSocketPath?: string;
   dataDir: string;
   /** Drizzle migrations folder override (bundled artifact). Absent = the
    *  source-relative default, which is right for dev and tests. */
@@ -93,6 +97,8 @@ export function loadConfig(env: Env = parseEnv(process.env)): BackendConfig {
   return {
     port: env.BACKEND_PORT,
     host: env.BACKEND_HOST,
+    hubWsUrl: env.BACKEND_HUB_URL,
+    hubSocketPath: env.BACKEND_HUB_SOCKET,
     dataDir,
     migrationsDir: env.BACKEND_MIGRATIONS_DIR,
     workspaceRoot: resolve(process.cwd(), env.BACKEND_WORKSPACE_ROOT ?? `${dataDir}/workspaces`),

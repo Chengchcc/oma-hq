@@ -36,7 +36,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     });
   }
 
-  // `oma node` & `oma link`: harness-agnostic node daemon / Hub link (no model runtime).
+  // `oma hub`, `oma node` & `oma link`: standalone Hub / node daemon (no model runtime).
+  if (args.hubArgv) {
+    const { runHubCommand } = await import("./hub/cli.js");
+    return runHubCommand(args.hubArgv);
+  }
   if (args.nodeArgv) {
     const { runNodeCommand } = await import("./node/cli.js");
     return runNodeCommand(args.nodeArgv);

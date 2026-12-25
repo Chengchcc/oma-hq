@@ -1,5 +1,10 @@
 export const NODE_PROTOCOL_VERSION = 1 as const;
 
+/** ADR 0090 D5: unified application-level heartbeat & timeout defaults. */
+export const NODE_DEFAULT_HEARTBEAT_MS = 15_000;
+export const NODE_DEFAULT_PONG_TIMEOUT_MS = 30_000;
+export const NODE_DEFAULT_METRICS_MS = 15_000;
+
 export const NODE_CAPABILITIES = ["acp", "pty", "sysmon", "mcp_tunnel"] as const;
 export type NodeCapability = (typeof NODE_CAPABILITIES)[number];
 
@@ -57,6 +62,17 @@ export interface NodeSysMetrics {
   problems: NodeProblem[];
 }
 
+export interface NodeCommandSignature {
+  kid: string;
+  nodeId: string;
+  ts: number;
+  nonce: string;
+  sig: string;
+}
+
+/** High-risk Node frames that require Manager Ed25519 signature when managerPubKeys are configured (ADR 0090 D2). */
+export const SIGNED_NODE_FRAME_TYPES = new Set(["acp.spawn", "pty.open", "git.inspect"] as const);
+
 export interface NodePtySessionSummary {
   sessionId: string;
   pid: number;
@@ -90,11 +106,16 @@ export type NodeWireFrame =
       protocolVersion: number;
       reason?: string;
       heartbeatMs: number;
+      pongTimeoutMs?: number;
       metricsMs: number;
     }
   | { type: "node.ping"; seq: number; ts: number }
   | { type: "node.pong"; seq: number; ts: number }
   | { type: "node.metrics"; metrics: NodeSysMetrics }
+  | {
+      type: "rpc.resume";
+      streams: Array<{ streamId: string; lastSeq: number }>;
+    }
   | {
       type: "acp.spawn";
       streamId: string;
@@ -105,10 +126,12 @@ export type NodeWireFrame =
       label?: string;
       /** Optional product-tools manifest synced to `<cwd>/.oma/product-tools.json` for remote oma runs. */
       productToolsManifest?: unknown[];
+      /** ADR 0090 D2: optional Manager Ed25519 signature verified end-to-end by the Node. */
+      sig?: NodeCommandSignature;
     }
   | { type: "acp.spawned"; streamId: string; pid: number }
   | { type: "acp.stdin"; streamId: string; line: string }
-  | { type: "acp.stdout"; streamId: string; line: string }
+  | { type: "acp.stdout"; streamId: string; line: string; seq?: number }
   | { type: "acp.stderr"; streamId: string; chunk: string }
   | { type: "acp.kill"; streamId: string; signal?: "SIGTERM" | "SIGKILL" }
   | {
@@ -128,6 +151,8 @@ export type NodeWireFrame =
       args?: string[];
       env?: Record<string, string>;
       title?: string;
+      /** ADR 0090 D2: optional Manager Ed25519 signature verified end-to-end by the Node. */
+      sig?: NodeCommandSignature;
     }
   | {
       type: "pty.opened";
@@ -143,7 +168,7 @@ export type NodeWireFrame =
   | { type: "pty.exit"; sessionId: string; code: number | null; signal?: string | null }
   | { type: "pty.list"; reqId: string }
   | { type: "pty.list_res"; reqId: string; sessions: NodePtySessionSummary[] }
-  | { type: "git.inspect"; reqId: string; cwd: string }
+  | { type: "git.inspect"; reqId: string; cwd: string; sig?: NodeCommandSignature }
   | {
       type: "git.inspect_res";
       reqId: string;
@@ -197,6 +222,7 @@ const VALID_FRAME_TYPES = new Set<NodeWireFrame["type"]>([
   "node.ping",
   "node.pong",
   "node.metrics",
+  "rpc.resume",
   "acp.spawn",
   "acp.spawned",
   "acp.stdin",

@@ -17,4 +17,10 @@ export {
 } from "./gateway.js";
 export { type NodeRoutesOptions, nodeRoutes } from "./http.js";
 export { type LocalNodeUdsBridge, startLocalNodeUdsBridge } from "./local-uds-bridge.js";
+export {
+  type ManagerHubClient,
+  type ManagerHubClientOptions,
+  startManagerHubClient,
+} from "./manager-hub-client.js";
+export { loadOrCreateManagerKeys, type ManagerKeyAuthority } from "./manager-keys.js";
 export { collectLocalHostMetrics, createNodeService, type NodeService } from "./service.js";

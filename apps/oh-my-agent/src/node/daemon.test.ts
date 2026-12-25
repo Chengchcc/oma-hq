@@ -7,6 +7,7 @@ import {
   parseNodeWireFrame,
   serializeNodeWireFrame,
 } from "@chengchenccc/message";
+import { generateEd25519KeyPair, signNodeFrame } from "@chengchenccc/message/node";
 import { isPathAllowed, resolveNodePaths } from "./config.js";
 import { NodeDaemon } from "./daemon.js";
 
@@ -297,6 +298,149 @@ describe("NodeDaemon", () => {
       unsubscribe();
       daemon.stop();
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("spools acp.stdout with monotonic seq and replays missed lines + exit on rpc.resume", async () => {
+    const root = makeTempDir();
+    const daemon = new NodeDaemon({
+      nodeId: "test-resume",
+      name: "Test Resume",
+      roots: [root],
+      paths: resolveNodePaths({ OMA_NODE_HOME: join(root, ".node") }),
+    });
+
+    const liveFrames: NodeWireFrame[] = [];
+    const firstSeen = Promise.withResolvers<void>();
+    const exited = Promise.withResolvers<void>();
+
+    const unsub = daemon.addSink((f) => {
+      liveFrames.push(f);
+      if (f.type === "acp.stdout" && f.seq === 1) {
+        firstSeen.resolve();
+      }
+      if (f.type === "acp.exit") {
+        exited.resolve();
+      }
+    });
+
+    daemon.handleFrame(
+      {
+        type: "acp.spawn",
+        streamId: "stream-resume",
+        harnessKey: "node",
+        argv: [
+          process.execPath,
+          "-e",
+          `console.log(JSON.stringify({ n: 1 })); setTimeout(() => { console.log(JSON.stringify({ n: 2 })); console.log(JSON.stringify({ n: 3 })); process.exit(0); }, 60);`,
+        ],
+        cwd: root,
+      },
+      () => {},
+    );
+
+    await firstSeen.promise;
+    // Simulate link drop before lines 2, 3, and exit arrive.
+    unsub();
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Reconnect and send rpc.resume after seq 1.
+    const replayed: NodeWireFrame[] = [];
+    daemon.handleFrame(
+      {
+        type: "rpc.resume",
+        streams: [{ streamId: "stream-resume", lastSeq: 1 }],
+      },
+      (f) => replayed.push(f),
+    );
+
+    const stdouts = replayed.filter(
+      (f): f is Extract<NodeWireFrame, { type: "acp.stdout" }> => f.type === "acp.stdout",
+    );
+    expect(stdouts.map((f) => f.seq)).toEqual([2, 3]);
+    expect(stdouts.map((f) => JSON.parse(f.line))).toEqual([{ n: 2 }, { n: 3 }]);
+    const exitFrame = replayed.find((f) => f.type === "acp.exit");
+    expect(exitFrame?.type).toBe("acp.exit");
+    if (exitFrame?.type === "acp.exit") {
+      expect(exitFrame.code).toBe(0);
+    }
+    daemon.stop();
+  });
+
+  test("rejects unsigned or tampered acp.spawn/pty.open/git.inspect when managerPubKeys are configured", async () => {
+    const root = makeTempDir();
+    const kp = generateEd25519KeyPair("mgr-k1");
+    const daemon = new NodeDaemon({
+      nodeId: "node-signed",
+      name: "Signed Node",
+      roots: [root],
+      paths: resolveNodePaths({ OMA_NODE_HOME: join(root, ".node") }),
+      managerPubKeys: [{ kid: kp.kid, pubKey: kp.pubKey }],
+    });
+
+    try {
+      // 1. Unsigned acp.spawn is rejected with INVALID_SIGNATURE.
+      const unsignedReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        {
+          type: "acp.spawn",
+          streamId: "s-unsigned",
+          harnessKey: "sh",
+          argv: ["/bin/sh", "-c", "echo pwned"],
+          cwd: root,
+        },
+        (f) => unsignedReplies.push(f),
+      );
+      expect(
+        unsignedReplies.some((f) => f.type === "node.error" && f.code === "INVALID_SIGNATURE"),
+      ).toBe(true);
+      expect(
+        unsignedReplies.some((f) => f.type === "acp.exit" && f.streamId === "s-unsigned"),
+      ).toBe(true);
+
+      // 2. Tampered git.inspect is rejected.
+      const signedGit = signNodeFrame(
+        { type: "git.inspect", reqId: "g-1", cwd: root },
+        { nodeId: "node-signed", keyPair: kp },
+      );
+      const tamperedGit = { ...signedGit, cwd: "/tmp" };
+      const tamperedReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(tamperedGit, (f) => tamperedReplies.push(f));
+      expect(
+        tamperedReplies.some((f) => f.type === "node.error" && f.code === "INVALID_SIGNATURE"),
+      ).toBe(true);
+
+      // 3. Validly signed acp.spawn executes and exits cleanly; replaying it is rejected.
+      const signedAcp = signNodeFrame(
+        {
+          type: "acp.spawn",
+          streamId: "s-valid",
+          harnessKey: "node",
+          argv: [process.execPath, "-e", "console.log('{\"ok\":true}')"],
+          cwd: root,
+        },
+        { nodeId: "node-signed", keyPair: kp },
+      );
+      const liveFrames: NodeWireFrame[] = [];
+      const done = Promise.withResolvers<void>();
+      daemon.addSink((f) => {
+        liveFrames.push(f);
+        if (f.type === "acp.exit" && f.streamId === "s-valid") done.resolve();
+      });
+      daemon.handleFrame(signedAcp, (f) => liveFrames.push(f));
+      await done.promise;
+      expect(liveFrames.some((f) => f.type === "acp.stdout" && f.line === '{"ok":true}')).toBe(
+        true,
+      );
+
+      // Replay of the exact same signed frame must be blocked by NonceReplayGuard.
+      const replayReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(signedAcp, (f) => replayReplies.push(f));
+      expect(
+        replayReplies.some((f) => f.type === "node.error" && f.code === "INVALID_SIGNATURE"),
+      ).toBe(true);
+    } finally {
+      daemon.stop();
     }
   });
 });

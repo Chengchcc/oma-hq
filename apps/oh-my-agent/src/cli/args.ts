@@ -34,6 +34,8 @@ export interface CliArgs {
   readOnly?: boolean;
   /** `oma gateway <command>`: the gateway domain (backend + web) verbs. */
   gateway?: GatewayCommand;
+  /** `oma hub <verb>`: standalone Zero-DB edge relay & gateway (ADR 0090). */
+  hubArgv?: string[];
   /** `oma node <verb>`: local harness-agnostic execution node daemon. */
   nodeArgv?: string[];
   /** `oma link <verb>`: connect this machine's node to an OmaHQ Hub. */
@@ -95,6 +97,7 @@ Usage:
   oma gateway down               stop a detached gateway
   oma gateway status             installed version, running state, health
   oma gateway fetch              download + verify the gateway artifact
+  oma hub up -d [--port <n>]     start standalone Zero-DB edge Hub relay
   oma node up -d [--root <dir>]  start local execution node (ACP + PTY + sysmon)
   oma node ls [--json]           list PTY sessions hosted by the local node
   oma node status | doctor       inspect the node daemon / diagnose setup
@@ -153,6 +156,7 @@ export function parseArgs(argv: readonly string[]): CliArgs {
     args.attachArgv = argv.slice(1);
     return args;
   }
+  if (argv[0] === "hub") return { ...args, hubArgv: argv.slice(1) };
   if (argv[0] === "node") return { ...args, nodeArgv: argv.slice(1) };
   if (argv[0] === "link") return { ...args, linkArgv: argv.slice(1) };
 

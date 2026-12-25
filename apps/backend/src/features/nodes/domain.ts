@@ -1,4 +1,5 @@
 import type {
+  Ed25519PublicKeyEntry,
   NodeCapability,
   NodeHarnessInfo,
   NodeHostKind,
@@ -78,6 +79,8 @@ export interface PairNodeResult {
   nodeId: string;
   nodeToken: string;
   name: string;
+  /** ADR 0090 D2: Manager Ed25519 public keys pinned by the Node on pair. */
+  managerPubKeys?: Ed25519PublicKeyEntry[];
 }
 
 export interface NodeLinkEvent {

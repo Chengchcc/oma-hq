@@ -352,7 +352,7 @@ describe("oma update", () => {
   });
 });
 
-describe("oma node / link / attach", () => {
+describe("oma hub / node / link / attach", () => {
   test("top-level --help lists the new multi-machine commands", () => {
     let usage = "";
     try {
@@ -360,12 +360,14 @@ describe("oma node / link / attach", () => {
     } catch (err) {
       usage = err instanceof UsageError ? err.message : "";
     }
+    expect(usage).toContain("oma hub up");
     expect(usage).toContain("oma node up");
     expect(usage).toContain("oma link pair");
     expect(usage).toContain("oma attach");
   });
 
-  test("node/link/attach are reserved first words", () => {
+  test("hub/node/link/attach are reserved first words", () => {
+    expect(parseArgs(["hub", "status", "--json"]).hubArgv).toEqual(["status", "--json"]);
     expect(parseArgs(["node", "status", "--json"]).nodeArgv).toEqual(["status", "--json"]);
     expect(parseArgs(["link", "down", "--forget"]).linkArgv).toEqual(["down", "--forget"]);
     expect(parseArgs(["attach", "t-1"]).attachArgv).toEqual(["t-1"]);

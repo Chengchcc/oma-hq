@@ -62,7 +62,7 @@ export function createEraSpanRecorders(deps: {
     deps.db.query("SELECT 1 FROM workflow_node_run WHERE run_id = ? LIMIT 1").get(runId) !== null;
 
   return {
-    async recordRunSpanMeta(run: AgentRun): Promise<void> {
+    async recordRunSpanMeta(run: AgentRun, resolvedNodeId?: string): Promise<void> {
       const agent = await deps.agentSvc.getById(run.agentId).catch(() => null);
       let persona: string | null = null;
       const override = evalPromptOverride(run.authorization ?? null);
@@ -75,7 +75,7 @@ export function createEraSpanRecorders(deps: {
           persona = null;
         }
       }
-      const nodeId = agent?.config?.runtime_config?.default_node_id || "local";
+      const nodeId = resolvedNodeId || agent?.config?.runtime_config?.default_node_id || "local";
       const nodeInfo = deps.nodeSvc?.getNode(nodeId);
       try {
         deps.db.query("UPDATE agent_run SET node_id = ? WHERE run_id = ?").run(nodeId, run.runId);

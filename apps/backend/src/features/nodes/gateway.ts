@@ -1,14 +1,20 @@
 import { randomUUID } from "node:crypto";
 import * as acp from "@agentclientprotocol/sdk";
 import {
+  type Ed25519KeyPair,
+  NODE_DEFAULT_HEARTBEAT_MS,
+  NODE_DEFAULT_METRICS_MS,
+  NODE_DEFAULT_PONG_TIMEOUT_MS,
   NODE_PROTOCOL_VERSION,
   type NodeManagedProcessInfo,
   type NodeProblem,
   type NodeSysMetrics,
   type NodeWireFrame,
   parseNodeWireFrame,
+  type SignableNodeFrame,
   serializeNodeWireFrame,
 } from "@chengchenccc/message";
+import { signNodeFrame } from "@chengchenccc/message/node";
 import { AcpClientError, type AcpTransport } from "../agent-run/acp/transport.js";
 import {
   LOCAL_NODE_ID,
@@ -20,8 +26,10 @@ import {
 import { collectLocalHostMetrics, type NodeService } from "./service.js";
 
 const METRICS_RING_MAX_POINTS = 24 * 60; // 24h at 1-minute resolution
-const HEARTBEAT_INTERVAL_MS = 20_000;
-const METRICS_INTERVAL_MS = 15_000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = NODE_DEFAULT_HEARTBEAT_MS;
+const DEFAULT_PONG_TIMEOUT_MS = NODE_DEFAULT_PONG_TIMEOUT_MS;
+const DEFAULT_METRICS_INTERVAL_MS = NODE_DEFAULT_METRICS_MS;
+const DEFAULT_RECONNECT_GRACE_MS = 90_000;
 
 export interface NodeSocketLike {
   send(data: string): void;
@@ -31,6 +39,7 @@ export interface NodeSocketLike {
 interface ActiveAcpRelay {
   streamId: string;
   nodeId: string;
+  lastStdoutSeq: number;
   pushStdout: (line: string) => void;
   resolveExit: (code: number | null) => void;
   closeStdout: () => void;
@@ -58,6 +67,7 @@ interface LiveNodeConnection {
   connectedAt: number;
   lastPingSeq: number;
   lastPingSentAt: number | null;
+  lastPongAt: number;
   rttMs: number | null;
   heartbeatTimer: ReturnType<typeof setInterval> | null;
 }
@@ -133,9 +143,26 @@ export interface NodeGateway {
 export interface NodeGatewayOptions {
   /** Local Hub product-tools MCP base URL (e.g. http://127.0.0.1:3005) tunneled to remote Nodes. */
   mcpUpstreamUrl?: string;
+  /** ADR 0090 D2: Manager Ed25519 signing keypair for high-risk executable node frames. */
+  managerKeyPair?: Pick<Ed25519KeyPair, "kid" | "privKey">;
+  /** Override heartbeat interval (ms). Defaults to NODE_DEFAULT_HEARTBEAT_MS (15s). */
+  heartbeatIntervalMs?: number;
+  /** Override pong timeout (ms). Defaults to NODE_DEFAULT_PONG_TIMEOUT_MS (30s). */
+  pongTimeoutMs?: number;
+  /** Override metrics interval (ms). Defaults to NODE_DEFAULT_METRICS_MS (15s). */
+  metricsIntervalMs?: number;
+  /** Override reconnect grace window (ms) for active ACP relays. Defaults to 90s. */
+  reconnectGraceMs?: number;
 }
 
 export function createNodeGateway(service: NodeService, opts?: NodeGatewayOptions): NodeGateway {
+  const managerKeyPair = opts?.managerKeyPair;
+  const maybeSign = <T extends SignableNodeFrame>(nodeId: string, frame: T): T =>
+    managerKeyPair ? signNodeFrame(frame, { nodeId, keyPair: managerKeyPair }) : frame;
+  const heartbeatIntervalMs = opts?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const pongTimeoutMs = opts?.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
+  const metricsIntervalMs = opts?.metricsIntervalMs ?? DEFAULT_METRICS_INTERVAL_MS;
+  const reconnectGraceMs = opts?.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS;
   const connections = new Map<string, LiveNodeConnection>();
   const latestMetrics = new Map<string, NodeSysMetrics>();
   const metricsHistory = new Map<string, NodeMetricsPoint[]>();
@@ -144,7 +171,6 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
   const ptyCallbacks = new Map<string, RemotePtyCallbacks>();
   const linkListeners = new Set<(ev: NodeLinkEvent) => void>();
   const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const RECONNECT_GRACE_MS = 90_000;
   const pendingGitInspects = new Map<
     string,
     {
@@ -216,20 +242,33 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       }
     }
 
+    const now = Date.now();
     const conn: LiveNodeConnection = {
       nodeId,
       socket,
-      connectedAt: Date.now(),
+      connectedAt: now,
       lastPingSeq: 0,
       lastPingSentAt: null,
+      lastPongAt: now,
       rttMs: null,
       heartbeatTimer: null,
     };
     conn.heartbeatTimer = setInterval(() => {
+      const tickNow = Date.now();
+      // ADR 0090 D5: close half-open links when matching pong stops arriving.
+      if (conn.lastPingSentAt !== null && tickNow - conn.lastPongAt > pongTimeoutMs) {
+        handleSocketClose(nodeId, socket, "pong timeout", false);
+        try {
+          socket.close(4008, "pong timeout");
+        } catch {
+          // ignore
+        }
+        return;
+      }
       conn.lastPingSeq += 1;
-      conn.lastPingSentAt = Date.now();
-      sendFrame(nodeId, { type: "node.ping", seq: conn.lastPingSeq, ts: conn.lastPingSentAt });
-    }, HEARTBEAT_INTERVAL_MS);
+      conn.lastPingSentAt = tickNow;
+      sendFrame(nodeId, { type: "node.ping", seq: conn.lastPingSeq, ts: tickNow });
+    }, heartbeatIntervalMs);
     conn.heartbeatTimer.unref?.();
 
     connections.set(nodeId, conn);
@@ -249,8 +288,9 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
             accepted: false,
             protocolVersion: NODE_PROTOCOL_VERSION,
             reason: `Incompatible protocolVersion ${frame.protocolVersion} (hub expects ${NODE_PROTOCOL_VERSION})`,
-            heartbeatMs: HEARTBEAT_INTERVAL_MS,
-            metricsMs: METRICS_INTERVAL_MS,
+            heartbeatMs: heartbeatIntervalMs,
+            pongTimeoutMs,
+            metricsMs: metricsIntervalMs,
           });
           disconnectNode(nodeId, "protocol mismatch");
           return;
@@ -270,14 +310,24 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
           type: "node.hello_ack",
           accepted: true,
           protocolVersion: NODE_PROTOCOL_VERSION,
-          heartbeatMs: HEARTBEAT_INTERVAL_MS,
-          metricsMs: METRICS_INTERVAL_MS,
+          heartbeatMs: heartbeatIntervalMs,
+          pongTimeoutMs,
+          metricsMs: metricsIntervalMs,
         });
+        // ADR 0090 D5: replay missed ACP stdout lines after a transient reconnect.
+        const activeStreams = [...acpRelays.values()]
+          .filter((r) => r.nodeId === nodeId && !r.exited)
+          .map((r) => ({ streamId: r.streamId, lastSeq: r.lastStdoutSeq }));
+        if (activeStreams.length > 0) {
+          sendFrame(nodeId, { type: "rpc.resume", streams: activeStreams });
+        }
         return;
       }
       case "node.pong": {
         if (conn && conn.lastPingSentAt !== null && frame.seq === conn.lastPingSeq) {
-          conn.rttMs = Math.max(0, Date.now() - conn.lastPingSentAt);
+          const pongNow = Date.now();
+          conn.rttMs = Math.max(0, pongNow - conn.lastPingSentAt);
+          conn.lastPongAt = pongNow;
         }
         service.touchLastSeen(nodeId);
         return;
@@ -407,6 +457,10 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       case "acp.stdout": {
         const relay = acpRelays.get(frame.streamId);
         if (relay && !relay.exited) {
+          if (typeof frame.seq === "number") {
+            if (frame.seq <= relay.lastStdoutSeq) return;
+            relay.lastStdoutSeq = frame.seq;
+          }
           relay.pushStdout(frame.line);
         }
         return;
@@ -508,7 +562,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       return;
     }
 
-    // Transient Wi-Fi/NAT drop: hold active ACP relays for RECONNECT_GRACE_MS
+    // Transient Wi-Fi/NAT drop: hold active ACP relays for reconnectGraceMs
     // so short reconnects resume instead of failing in-flight turns immediately.
     const hasRelays = [...acpRelays.values()].some((r) => r.nodeId === nodeId);
     if (hasRelays && !graceTimers.has(nodeId)) {
@@ -517,7 +571,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
         if (!connections.has(nodeId)) {
           terminateRelaysForNode(nodeId);
         }
-      }, RECONNECT_GRACE_MS);
+      }, reconnectGraceMs);
       timer.unref?.();
       graceTimers.set(nodeId, timer);
     }
@@ -703,6 +757,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     const relay: ActiveAcpRelay = {
       streamId,
       nodeId,
+      lastStdoutSeq: 0,
       exited: false,
       pushStdout(line: string) {
         try {
@@ -731,18 +786,21 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       }
     }
 
-    const ok = sendFrame(nodeId, {
-      type: "acp.spawn",
-      streamId,
-      harnessKey: opts.harnessKey,
-      argv: [...opts.argv],
-      cwd: opts.cwd,
-      ...(Object.keys(cleanEnv).length > 0 ? { env: cleanEnv } : {}),
-      ...(opts.label ? { label: opts.label } : {}),
-      ...(opts.productToolsManifest && opts.productToolsManifest.length > 0
-        ? { productToolsManifest: [...opts.productToolsManifest] }
-        : {}),
-    });
+    const ok = sendFrame(
+      nodeId,
+      maybeSign(nodeId, {
+        type: "acp.spawn",
+        streamId,
+        harnessKey: opts.harnessKey,
+        argv: [...opts.argv],
+        cwd: opts.cwd,
+        ...(Object.keys(cleanEnv).length > 0 ? { env: cleanEnv } : {}),
+        ...(opts.label ? { label: opts.label } : {}),
+        ...(opts.productToolsManifest && opts.productToolsManifest.length > 0
+          ? { productToolsManifest: [...opts.productToolsManifest] }
+          : {}),
+      }),
+    );
 
     if (!ok) {
       acpRelays.delete(streamId);
@@ -781,7 +839,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       throw new Error(`Target node "${nodeId}" is offline`);
     }
     ptyCallbacks.set(opts.sessionId, callbacks);
-    sendFrame(nodeId, { type: "pty.open", ...opts });
+    sendFrame(nodeId, maybeSign(nodeId, { type: "pty.open", ...opts }));
   }
 
   function writeRemotePty(nodeId: string, sessionId: string, data: string): void {
@@ -813,7 +871,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       }, timeoutMs);
       timer.unref?.();
       pendingGitInspects.set(reqId, { nodeId, resolve, reject, timer });
-      const ok = sendFrame(nodeId, { type: "git.inspect", reqId, cwd });
+      const ok = sendFrame(nodeId, maybeSign(nodeId, { type: "git.inspect", reqId, cwd }));
       if (!ok) {
         clearTimeout(timer);
         pendingGitInspects.delete(reqId);

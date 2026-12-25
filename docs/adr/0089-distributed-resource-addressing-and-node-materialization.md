@@ -2,7 +2,7 @@
 
 - **状态**：Proposed（2026-12-24 设计定稿，按阶段实现）
 - **日期**：2026-12-24
-- **相关**：[ADR 0088](./0088-hub-relay-and-remote-nodes.md)、[ADR 0022](./0022-mcp-catalog-and-knowledge-packs.md)、[ADR 0023](./0023-project-worktree-workspace.md)、[ADR 0076](./0076-project-push-agent-branches.md)、[ADR 0077](./0077-requirement-owns-the-workspace.md)、[ADR 0083](./0083-coding-workspace-herdr-dual-view.md)、[单一本体 URI 语法](../../packages/api-contract/src/resource-uri.ts)
+- **相关**：[ADR 0088](./0088-hub-relay-and-remote-nodes.md)、[ADR 0090](./0090-three-process-node-hub-manager.md)、[ADR 0022](./0022-mcp-catalog-and-knowledge-packs.md)、[ADR 0023](./0023-project-worktree-workspace.md)、[ADR 0076](./0076-project-push-agent-branches.md)、[ADR 0077](./0077-requirement-owns-the-workspace.md)、[ADR 0083](./0083-coding-workspace-herdr-dual-view.md)、[单一本体 URI 语法](../../packages/api-contract/src/resource-uri.ts)
 
 ## 1. 背景：ADR 0088 之后仍然留在 Hub 本机的路径
 
@@ -197,7 +197,7 @@ scheme://@<hubId>/<existing-body>
 **传输协议：不做 P2P，全部经 Hub 中继**
 
 - **节点↔Hub**：复用 ADR 0088 的**出站反向 WebSocket `/ws/node`**（WSS + 配对 Token，单条长连接）与 `node-wire` 帧协议，不新开端口、不穿透 NAT、不做节点间直连或打洞（无 WebRTC/QUIC/BitTorrent）。遵循 ADR 0088 D4：**控制通道单帧上限 ≤ 256 KiB**，大流量不得占用控制心跳（10s ping / 5s pong）。
-- **Artifact 交付（`artifact.deliver`）**：控制帧走 JSON（`start` 含 path/size/sha256，`end` 含校验结果）；数据走**隔离的二进制流通道**（与 PTY 流同级的已隔离流通道），或按 ADR 0088 的分片节流约定每片 **≤ 256 KiB**、逐片 ack 做背压/流控，逐 offset 续传；`connectionGen` 变化后从最后确认 offset 重连续传；字节流路径是 **A → Hub → B**（两跳，各经过 A/B 自己的出站连接）。
+- **Artifact 交付（`artifact.deliver`）**：控制帧走 JSON（`start` 含 path/size/sha256，`end` 含校验结果）；数据走**隔离的二进制流通道**（与 PTY 流同级的已隔离流通道），或按 ADR 0088 的分片节流约定每片 **≤ 256 KiB**、逐片 ack 做背压/流控，逐 offset 续传；`connectionGen` 变化后从最后确认 offset 重连续传；字节流路径是 **A → Hub → B**（两跳，各经过 A/B 自己的出站连接）。在 [ADR 0090](./0090-three-process-node-hub-manager.md) 的三进程形态下，流式拼接在 Hub 进程内完成，大文件不经过 Manager 内存。
 - **Git（项目/代码）**：优先走标准 **Git smart protocol**（HTTPS/SSH）到共享 remote（各节点用自己的 git 凭据）；没有远端仓库时由 Hub 的 bare mirror 充当中继，节点通过 `workspace.*` 帧（或 Hub 提供的 git smart-HTTP 端点）push/fetch，仍由 Hub 中介。
 - **Skill / MCP 配置**：Hub 经同一条 `/ws/node` 单向推送（`skill.sync` 带内容哈希，命中则跳过；同样受 ≤ 256 KiB 帧上限约束，内容按清单分片）。
 - 为什么不是 P2P：节点多在 NAT/内网后；权限与审计必须在 Hub 统一裁决；P2P 需要打洞/中继服务器与逐节点信任，复杂度和攻击面都更高。未来若大文件成为瓶颈，可只把数据面换成 S3 兼容对象存储 + 短时签名 URL（参考 agent-fs 的做法），控制面与鉴权仍在 Hub，而不是让节点互连。

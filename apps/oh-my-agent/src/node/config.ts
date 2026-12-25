@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve, sep } from "node:path";
+import type { Ed25519PublicKeyEntry } from "@chengchenccc/message";
 
 export interface NodePaths {
   dir: string;
@@ -18,6 +19,8 @@ export interface NodeLinkConfig {
   roots: string[];
   maxConcurrentRuns: number;
   pairedAt: number;
+  /** ADR 0090 D2: Manager Ed25519 public keys pinned at pair time to verify executable frames. */
+  managerPubKeys?: Ed25519PublicKeyEntry[];
 }
 
 export function resolveNodePaths(env: NodeJS.ProcessEnv = process.env): NodePaths {
@@ -54,6 +57,13 @@ export function loadLinkConfig(paths: NodePaths): NodeLinkConfig | null {
           ? raw.maxConcurrentRuns
           : 4,
       pairedAt: typeof raw.pairedAt === "number" ? raw.pairedAt : Date.now(),
+      ...(Array.isArray(raw.managerPubKeys)
+        ? {
+            managerPubKeys: raw.managerPubKeys.filter((k): k is Ed25519PublicKeyEntry =>
+              Boolean(k && typeof k.kid === "string" && typeof k.pubKey === "string"),
+            ),
+          }
+        : {}),
     };
   } catch {
     return null;

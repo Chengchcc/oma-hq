@@ -68,4 +68,30 @@ describe("node-wire", () => {
     expect(spool.byteLength()).toBe(64);
     expect(spool.snapshot().endsWith("TAIL")).toBe(true);
   });
+
+  test("round-trips rpc.resume, acp.stdout seq, and hello_ack pongTimeoutMs", () => {
+    const resume = {
+      type: "rpc.resume" as const,
+      streams: [{ streamId: "acp_1", lastSeq: 4 }],
+    };
+    expect(parseNodeWireFrame(serializeNodeWireFrame(resume))).toEqual(resume);
+
+    const out = {
+      type: "acp.stdout" as const,
+      streamId: "acp_1",
+      line: '{"jsonrpc":"2.0","id":1,"result":{}}',
+      seq: 5,
+    };
+    expect(parseNodeWireFrame(serializeNodeWireFrame(out))).toEqual(out);
+
+    const ack = {
+      type: "node.hello_ack" as const,
+      accepted: true,
+      protocolVersion: NODE_PROTOCOL_VERSION,
+      heartbeatMs: 15_000,
+      pongTimeoutMs: 30_000,
+      metricsMs: 15_000,
+    };
+    expect(parseNodeWireFrame(serializeNodeWireFrame(ack))).toEqual(ack);
+  });
 });

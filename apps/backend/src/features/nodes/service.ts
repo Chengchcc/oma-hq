@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { arch, cpus, freemem, hostname, loadavg, platform, totalmem } from "node:os";
 import {
+  type Ed25519PublicKeyEntry,
   NODE_CAPABILITIES,
   type NodeCapability,
   type NodeHarnessInfo,
@@ -148,9 +149,14 @@ export interface NodeService {
   ): NodeRecord;
   revokeNode(nodeId: string): NodeRecord;
   deleteNode(nodeId: string): void;
+  getManagerPublicKeys(): Ed25519PublicKeyEntry[];
 }
 
-export function createNodeService(rawDb: Database): NodeService {
+export interface NodeServiceOptions {
+  managerPubKeys?: () => Ed25519PublicKeyEntry[];
+}
+
+export function createNodeService(rawDb: Database, opts?: NodeServiceOptions): NodeService {
   const db = drizzle(rawDb, { schema, casing: "snake_case" });
   function ensureLocalNode(): NodeRecord {
     const now = Date.now();
@@ -283,7 +289,13 @@ export function createNodeService(rawDb: Database): NodeService {
       .where(eq(nodePairingToken.tokenId, tokRow.tokenId))
       .run();
 
-    return { nodeId, nodeToken, name };
+    const managerPubKeys = opts?.managerPubKeys?.() ?? [];
+    return {
+      nodeId,
+      nodeToken,
+      name,
+      ...(managerPubKeys.length > 0 ? { managerPubKeys } : {}),
+    };
   }
 
   function authenticateNode(nodeId: string, rawToken: string): NodeRecord | null {
@@ -404,5 +416,8 @@ export function createNodeService(rawDb: Database): NodeService {
     updateNode,
     revokeNode,
     deleteNode,
+    getManagerPublicKeys() {
+      return opts?.managerPubKeys?.() ?? [];
+    },
   };
 }

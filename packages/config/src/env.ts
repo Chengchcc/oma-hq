@@ -20,6 +20,16 @@ export const envSchema = z.object({
   // ── Backend server config ──
   BACKEND_PORT: z.coerce.number().int().positive().default(3000),
   BACKEND_HOST: z.string().default("127.0.0.1"),
+  BACKEND_HUB_URL: z
+    .string()
+    .optional()
+    .describe("ADR 0090: outbound Hub control-plane WebSocket URL (wss://<hub>/ws/manager)"),
+  BACKEND_HUB_SOCKET: z
+    .string()
+    .optional()
+    .describe(
+      "ADR 0090: local Hub control-plane Unix domain socket path (~/.oma/hub/manager.sock)",
+    ),
   BACKEND_DATA_DIR: z.string().optional(),
   BACKEND_MIGRATIONS_DIR: z
     .string()

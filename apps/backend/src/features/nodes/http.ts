@@ -5,12 +5,22 @@ import type { NodeService } from "./service.js";
 
 export interface NodeRoutesOptions {
   publicHubUrl?: () => string;
+  /** ADR 0090 D3: mint a short-lived Ed25519-signed PTY splice ticket for standalone Hub. */
+  signPtyTicket?: (opts: {
+    terminalId: string;
+    nodeId: string;
+    sessionId: string;
+    ttlMs?: number;
+  }) => string;
 }
 
 export function nodeRoutes(service: NodeService, gateway: NodeGateway, opts?: NodeRoutesOptions) {
   return new Elysia()
     .get("/api/nodes", () => ({
       nodes: gateway.listNodesWithLive(),
+    }))
+    .get("/api/nodes/public-keys", () => ({
+      publicKeys: service.getManagerPublicKeys(),
     }))
     .get("/api/nodes/:id", ({ params }) => {
       const rec = service.getNode(params.id);
@@ -118,6 +128,31 @@ export function nodeRoutes(service: NodeService, gateway: NodeGateway, opts?: No
       const updated = service.revokeNode(params.id);
       return { node: updated };
     })
+    .post(
+      "/api/nodes/:id/pty-ticket",
+      ({ params, body, set }) => {
+        const rec = service.getNode(params.id);
+        if (!rec) throw new NotFoundError("Node", params.id);
+        if (!opts?.signPtyTicket) {
+          set.status = 501;
+          return { error: "PTY ticket signing is not configured" };
+        }
+        const ttlMs = 60_000;
+        const ticket = opts.signPtyTicket({
+          terminalId: body.terminalId,
+          nodeId: rec.nodeId,
+          sessionId: body.sessionId ?? body.terminalId,
+          ttlMs,
+        });
+        return { ticket, expiresInMs: ttlMs };
+      },
+      {
+        body: t.Object({
+          terminalId: t.String({ minLength: 1 }),
+          sessionId: t.Optional(t.String({ minLength: 1 })),
+        }),
+      },
+    )
     .delete("/api/nodes/:id", ({ params }) => {
       gateway.disconnectNode(params.id, "deleted by operator", 4002);
       service.deleteNode(params.id);

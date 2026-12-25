@@ -2,12 +2,19 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { arch, hostname } from "node:os";
 import { join } from "node:path";
 import {
+  type Ed25519PublicKeyEntry,
   NODE_CAPABILITIES,
+  NODE_DEFAULT_HEARTBEAT_MS,
+  NODE_DEFAULT_METRICS_MS,
+  NODE_DEFAULT_PONG_TIMEOUT_MS,
   NODE_PROTOCOL_VERSION,
   type NodeWireFrame,
+  NonceReplayGuard,
   parseNodeWireFrame,
+  type SignableNodeFrame,
   serializeNodeWireFrame,
 } from "@chengchenccc/message";
+import { verifyNodeFrame } from "@chengchenccc/message/node";
 import { omaVersion } from "../version.js";
 import { AcpHost } from "./acp-host.js";
 import {
@@ -28,6 +35,9 @@ export interface NodeDaemonOptions {
   maxConcurrentRuns?: number;
   paths?: NodePaths;
   metricsIntervalMs?: number;
+  /** ADR 0090 D2: when non-empty, high-risk executable frames (`acp.spawn`, `pty.open`,
+   *  `git.inspect`) must carry a valid Manager Ed25519 signature. */
+  managerPubKeys?: readonly Ed25519PublicKeyEntry[];
 }
 
 type FrameSender = (frame: NodeWireFrame) => void;
@@ -48,6 +58,8 @@ export class NodeDaemon {
   readonly acpHost: AcpHost;
 
   private readonly sinks = new Set<FrameSender>();
+  private readonly managerPubKeys: readonly Ed25519PublicKeyEntry[];
+  private readonly replayGuard = new NonceReplayGuard();
   private udsServer: ReturnType<typeof Bun.listen> | null = null;
   private metricsTimer: ReturnType<typeof setInterval> | null = null;
   private readonly metricsIntervalMs: number;
@@ -78,7 +90,8 @@ export class NodeDaemon {
     this.roots = opts.roots;
     this.maxConcurrentRuns = Math.max(1, opts.maxConcurrentRuns ?? 4);
     this.paths = opts.paths ?? resolveNodePaths();
-    this.metricsIntervalMs = opts.metricsIntervalMs ?? 15_000;
+    this.metricsIntervalMs = opts.metricsIntervalMs ?? NODE_DEFAULT_METRICS_MS;
+    this.managerPubKeys = opts.managerPubKeys ?? [];
 
     this.ptyHost = new NativePtyHost({
       roots: this.roots,
@@ -99,8 +112,8 @@ export class NodeDaemon {
         onSpawned: (streamId, pid) => {
           this.broadcast({ type: "acp.spawned", streamId, pid });
         },
-        onStdoutLine: (streamId, line) => {
-          this.broadcast({ type: "acp.stdout", streamId, line });
+        onStdoutLine: (streamId, line, seq) => {
+          this.broadcast({ type: "acp.stdout", streamId, line, seq });
         },
         onStderrChunk: (streamId, chunk) => {
           this.broadcast({ type: "acp.stderr", streamId, chunk });
@@ -162,12 +175,70 @@ export class NodeDaemon {
     }
   }
 
+  private checkCommandSignature(frame: SignableNodeFrame, reply: FrameSender): boolean {
+    if (this.managerPubKeys.length === 0) return true;
+    const verdict = verifyNodeFrame(frame, {
+      expectedNodeId: this.nodeId,
+      pubKeys: this.managerPubKeys,
+      replayGuard: this.replayGuard,
+    });
+    if (verdict.ok) return true;
+    if (frame.type === "acp.spawn") {
+      reply({ type: "acp.exit", streamId: frame.streamId, code: null, error: verdict.reason });
+      reply({
+        type: "node.error",
+        streamId: frame.streamId,
+        code: "INVALID_SIGNATURE",
+        message: verdict.reason,
+      });
+    } else if (frame.type === "pty.open") {
+      reply({ type: "pty.exit", sessionId: frame.sessionId, code: 1, signal: null });
+      reply({
+        type: "node.error",
+        sessionId: frame.sessionId,
+        code: "INVALID_SIGNATURE",
+        message: verdict.reason,
+      });
+    } else if (frame.type === "git.inspect") {
+      reply({
+        type: "git.inspect_res",
+        reqId: frame.reqId,
+        isGitRepo: false,
+        error: verdict.reason,
+      });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    }
+    return false;
+  }
+
   handleFrame(frame: NodeWireFrame, reply: FrameSender): void {
     try {
       switch (frame.type) {
         case "node.ping":
           reply({ type: "node.pong", seq: frame.seq, ts: Date.now() });
           return;
+        case "rpc.resume": {
+          const resumed = this.acpHost.resume(frame.streams);
+          for (const item of resumed) {
+            for (const chunk of item.chunks) {
+              reply({
+                type: "acp.stdout",
+                streamId: item.streamId,
+                line: chunk.data,
+                seq: chunk.seq,
+              });
+            }
+            if (item.exited) {
+              reply({
+                type: "acp.exit",
+                streamId: item.streamId,
+                code: item.exited.code,
+                signal: item.exited.signal,
+              });
+            }
+          }
+          return;
+        }
         case "mcp.http_res": {
           const p = this.pendingMcp.get(frame.reqId);
           if (p) {
@@ -242,6 +313,7 @@ export class NodeDaemon {
           return;
         }
         case "acp.spawn": {
+          if (!this.checkCommandSignature(frame, reply)) return;
           let spawnEnv = frame.env;
           if (
             spawnEnv &&
@@ -272,6 +344,7 @@ export class NodeDaemon {
           this.acpHost.kill(frame.streamId, frame.signal);
           return;
         case "pty.open": {
+          if (!this.checkCommandSignature(frame, reply)) return;
           const opened = this.ptyHost.open({
             sessionId: frame.sessionId,
             cwd: frame.cwd,
@@ -316,6 +389,7 @@ export class NodeDaemon {
           reply({ type: "pty.list_res", reqId: frame.reqId, sessions: this.ptyHost.list() });
           return;
         case "git.inspect": {
+          if (!this.checkCommandSignature(frame, reply)) return;
           void this.handleGitInspect(frame.reqId, frame.cwd, reply);
           return;
         }
@@ -595,21 +669,27 @@ export interface LinkClientOptions {
   daemon: NodeDaemon;
   config: NodeLinkConfig;
   onStatusChange?: (connected: boolean, detail?: string) => void;
+  /** Optional override for ping watchdog timeout (ms); defaults to hello_ack.pongTimeoutMs. */
+  pongTimeoutMs?: number;
 }
 
 /**
  * Outbound Reverse WebSocket bridge (`oma link up`).
  * Connects from any NAT/Wi-Fi laptop to Hub `/ws/node` with exponential backoff
- * (1s -> 30s), performs `node.hello` handshake, and relays NodeWireFrame bidirectionally.
+ * (1s -> 30s), performs `node.hello` handshake, enforces a Hub-ping watchdog,
+ * and relays NodeWireFrame bidirectionally.
  */
 export class LinkClient {
   private readonly daemon: NodeDaemon;
   private readonly config: NodeLinkConfig;
   private readonly onStatusChange?: (connected: boolean, detail?: string) => void;
+  private readonly pongTimeoutOverrideMs?: number;
   private ws: WebSocket | null = null;
   private removeSink: (() => void) | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private metricsTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private lastHubPingAt = 0;
   private backoffMs = 1_000;
   private closed = false;
 
@@ -617,6 +697,7 @@ export class LinkClient {
     this.daemon = opts.daemon;
     this.config = opts.config;
     this.onStatusChange = opts.onStatusChange;
+    this.pongTimeoutOverrideMs = opts.pongTimeoutMs;
   }
 
   start(): void {
@@ -633,6 +714,10 @@ export class LinkClient {
     if (this.metricsTimer) {
       clearInterval(this.metricsTimer);
       this.metricsTimer = null;
+    }
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
     }
     this.removeSink?.();
     this.removeSink = null;
@@ -676,16 +761,40 @@ export class LinkClient {
           return;
         }
         this.onStatusChange?.(true, `connected (v${frame.protocolVersion})`);
+        this.lastHubPingAt = Date.now();
         send({ type: "node.metrics", metrics: this.daemon.collectMetrics() });
         clearInterval(this.metricsTimer ?? undefined);
-        const interval = Math.max(5_000, frame.metricsMs || 15_000);
+        const interval = Math.max(5_000, frame.metricsMs || NODE_DEFAULT_METRICS_MS);
         this.metricsTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             send({ type: "node.metrics", metrics: this.daemon.collectMetrics() });
           }
         }, interval);
         this.metricsTimer.unref?.();
+
+        clearInterval(this.watchdogTimer ?? undefined);
+        const timeoutMs =
+          this.pongTimeoutOverrideMs ??
+          frame.pongTimeoutMs ??
+          Math.max(
+            NODE_DEFAULT_PONG_TIMEOUT_MS,
+            (frame.heartbeatMs || NODE_DEFAULT_HEARTBEAT_MS) * 2,
+          );
+        const checkMs = Math.max(50, Math.min(5_000, Math.floor(timeoutMs / 3)));
+        this.watchdogTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN && Date.now() - this.lastHubPingAt > timeoutMs) {
+            try {
+              ws.close(4008, "hub ping timeout");
+            } catch {
+              // ignore
+            }
+          }
+        }, checkMs);
+        this.watchdogTimer.unref?.();
         return;
+      }
+      if (frame.type === "node.ping") {
+        this.lastHubPingAt = Date.now();
       }
       this.daemon.handleFrame(frame, send);
     };
@@ -696,6 +805,10 @@ export class LinkClient {
       if (this.metricsTimer) {
         clearInterval(this.metricsTimer);
         this.metricsTimer = null;
+      }
+      if (this.watchdogTimer) {
+        clearInterval(this.watchdogTimer);
+        this.watchdogTimer = null;
       }
       this.onStatusChange?.(false, `closed (${ev.code})`);
       if (ev.code === 4002) {

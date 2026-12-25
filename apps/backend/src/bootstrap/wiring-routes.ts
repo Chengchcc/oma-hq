@@ -118,6 +118,12 @@ export interface FeatureRoutesWiringDeps {
   servedModelKnowledge: ServedModelKnowledge;
   nodeSvc: NodeService;
   nodeGateway: NodeGateway;
+  signPtyTicket?: (opts: {
+    terminalId: string;
+    nodeId: string;
+    sessionId: string;
+    ttlMs?: number;
+  }) => string;
 }
 
 /** Assemble the HTTP/WS FeatureSet mounted by Elysia in `createApp()`. */
@@ -168,6 +174,7 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
     servedModelKnowledge,
     nodeSvc,
     nodeGateway,
+    signPtyTicket,
   } = deps;
 
   return {
@@ -522,7 +529,7 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
         };
       },
     }),
-    nodes: nodeRoutes(nodeSvc, nodeGateway),
+    nodes: nodeRoutes(nodeSvc, nodeGateway, { signPtyTicket }),
   };
 }
 
