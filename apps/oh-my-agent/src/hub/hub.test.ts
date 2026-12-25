@@ -158,9 +158,8 @@ describe("HubServer (ADR 0090 standalone Zero-DB relay)", () => {
       epoch: 1,
       onFrame: (frame, send) => {
         if (frame.type === "hub.node_auth_req") {
-          expect(frame.nodeId).toBe("node_mac");
-          expect(frame.token).toBe("tok-secret");
-          send({ type: "mgr.node_auth_res", reqId: frame.reqId, accepted: true });
+          const accepted = frame.nodeId === "node_mac" && frame.token === "tok-secret";
+          send({ type: "mgr.node_auth_res", reqId: frame.reqId, accepted });
         } else if (frame.type === "hub.node_online") {
           nodeAuthed.resolve();
         } else if (frame.type === "hub.node_frame" && frame.frame.type === "pty.opened") {
@@ -203,6 +202,17 @@ describe("HubServer (ADR 0090 standalone Zero-DB relay)", () => {
       // 2. Connect real NodeDaemon via LinkClient -> Manager approves via hub.node_auth_req.
       link.start();
       await nodeAuthed.promise;
+
+      // 2b. Security regression: an unauthenticated attacker guessing nodeId="node_mac" with a bad
+      //     token must be rejected without evicting the already-online authenticated node!
+      const badWs = new WebSocket(`${hub.wsUrl}/ws/node?nodeId=node_mac&token=wrong-token`);
+      const badClosed = Promise.withResolvers<number>();
+      badWs.onopen = () => {
+        badWs.send(JSON.stringify(daemon.buildHelloFrame()));
+      };
+      badWs.onclose = (ev) => badClosed.resolve(ev.code);
+      expect(await badClosed.promise).toBe(4001);
+      expect(hub.getHealthSnapshot().onlineNodes).toBe(1);
 
       // 3. Manager sends a signed pty.open frame via Hub -> Node verifies Ed25519 signature & opens PTY.
       const signedPtyOpen: NodeWireFrame = signNodeFrame(

@@ -690,6 +690,16 @@ export class NodeDaemon {
     return { stdout, exitCode };
   }
 
+  /** Reject git flags (`--output=...`), rev ranges (`..`), reflog syntax (`@{`), and whitespace. */
+  private isSafeGitRef(ref: string): boolean {
+    if (!ref || ref.length > 200) return false;
+    if (ref.startsWith("-") || ref.includes("..") || ref.includes("@{") || ref.includes("//")) {
+      return false;
+    }
+    if (ref.endsWith(".lock") || ref.endsWith("/")) return false;
+    return /^[A-Za-z0-9._/-]+$/.test(ref);
+  }
+
   /** ADR 0089 D8/D9: read-only workspace status (`ro` and `rw` roots allowed). */
   private async handleWorkspaceStatus(
     frame: Extract<NodeWireFrame, { type: "workspace.status" }>,
@@ -728,11 +738,22 @@ export class NodeDaemon {
       let ahead = 0;
       let behind = 0;
       if (frame.baseRef) {
+        if (!this.isSafeGitRef(frame.baseRef)) {
+          reply({
+            type: "workspace.status_res",
+            reqId: frame.reqId,
+            exists: true,
+            isGitRepo: true,
+            error: `Invalid git baseRef: ${frame.baseRef}`,
+          });
+          return;
+        }
         const rev = await this.runGitCmd(frame.cwd, [
           "rev-list",
           "--left-right",
           "--count",
           `${frame.baseRef}...HEAD`,
+          "--",
         ]);
         if (rev.exitCode === 0) {
           const [b, a] = rev.stdout.trim().split(/\s+/).map(Number);
@@ -784,7 +805,17 @@ export class NodeDaemon {
       return;
     }
     try {
-      const diffArgs = frame.baseRef ? ["diff", `${frame.baseRef}...HEAD`] : ["diff", "HEAD"];
+      if (frame.baseRef && !this.isSafeGitRef(frame.baseRef)) {
+        reply({
+          type: "workspace.diff_res",
+          reqId: frame.reqId,
+          error: `Invalid git baseRef: ${frame.baseRef}`,
+        });
+        return;
+      }
+      const diffArgs = frame.baseRef
+        ? ["diff", `${frame.baseRef}...HEAD`, "--"]
+        : ["diff", "HEAD", "--"];
       const res = await this.runGitCmd(frame.cwd, diffArgs);
       const rawDiff =
         res.exitCode === 0 ? res.stdout : (await this.runGitCmd(frame.cwd, ["diff"])).stdout;

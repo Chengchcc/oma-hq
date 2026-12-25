@@ -1019,9 +1019,12 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     agentId: string;
   }): Promise<string> => {
     // ADR 0089 D2 / Phase D precedence:
-    // 1. Explicit workflow_execution.node_id (for workflow agent node runs)
-    if (run.runId) {
-      try {
+    // 1. Explicit workflow_execution.node_id (for workflow agent node runs).
+    // Check both workflow_node_run.run_id AND workflow_execution.conversation_id
+    // (plus parent_conversation_id) so a run dispatched before updateNodeRun(runId)
+    // still picks up the pinned workflow_execution.node_id without a race.
+    try {
+      if (run.runId) {
         const wfRow = db
           .query(
             `SELECT we.node_id AS node_id
@@ -1032,9 +1035,24 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
           )
           .get(run.runId) as { node_id: string | null } | null;
         if (wfRow?.node_id) return wfRow.node_id;
-      } catch {
-        // ignore if workflow tables are absent in minimal unit tests
       }
+      if (run.conversationId) {
+        const wfConv = db
+          .query(
+            `SELECT we.node_id AS node_id
+             FROM workflow_execution we
+             LEFT JOIN conversation c ON c.conversation_id = ?
+             WHERE we.node_id IS NOT NULL
+               AND we.status IN ('running', 'waiting_human')
+               AND (we.conversation_id = ? OR (c.parent_conversation_id IS NOT NULL AND we.conversation_id = c.parent_conversation_id))
+             ORDER BY we.created_at DESC
+             LIMIT 1`,
+          )
+          .get(run.conversationId, run.conversationId) as { node_id: string | null } | null;
+        if (wfConv?.node_id) return wfConv.node_id;
+      }
+    } catch {
+      // ignore if workflow tables are absent in minimal unit tests
     }
     // 2. Project-bound node_id (when conversation or requirement is attached to a remote project)
     try {

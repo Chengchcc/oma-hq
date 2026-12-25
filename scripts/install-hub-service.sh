@@ -11,7 +11,7 @@ HUB_HOST="${OMA_HUB_HOST:-127.0.0.1}"
 HUB_PORT="${OMA_HUB_PORT:-3100}"
 HUB_ID="${OMA_HUB_ID:-$(hostname)}"
 HUB_SOCKET="${OMA_HUB_SOCKET:-${HOME:-/root}/.oma/hub/manager.sock}"
-PUBKEYS_FILE="${OMA_MANAGER_PUBKEYS_FILE:-$REPO_ROOT/apps/backend/.backend-data/manager-ed25519.json}"
+PUBKEYS_FILE="${OMA_MANAGER_PUBKEYS_FILE:-$REPO_ROOT/apps/backend/.backend-data/manager-pubkeys.json}"
 UPSTREAM_FLAG=""
 if [ -n "${OMA_HUB_MANAGER_UPSTREAM:-}" ]; then
   UPSTREAM_FLAG="--manager-upstream ${OMA_HUB_MANAGER_UPSTREAM}"

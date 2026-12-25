@@ -16,6 +16,8 @@ interface StoredManagerKeys {
 
 export interface ManagerKeyAuthority {
   readonly keyPath: string;
+  /** Public-keys-only JSON file safe to mount into Zero-DB Hub (never contains `privKey`). */
+  readonly publicKeysPath: string;
   activeKeyPair(): Ed25519KeyPair;
   publicKeys(): Ed25519PublicKeyEntry[];
   signNodeCommand<T extends SignableNodeFrame>(nodeId: string, frame: T): T;
@@ -30,11 +32,12 @@ export interface ManagerKeyAuthority {
 /**
  * ADR 0090 D2: Manager Ed25519 signing authority.
  * Private key stays strictly in Manager's dataDir (`0600`); Hub and Nodes
- * receive only `publicKeys()` so a compromised Hub cannot forge tickets or
- * executable Node commands.
+ * receive only `publicKeys()` (also exported to `manager-pubkeys.json`) so a
+ * compromised Hub cannot forge tickets or executable Node commands.
  */
 export function loadOrCreateManagerKeys(dataDir: string): ManagerKeyAuthority {
   const keyPath = join(dataDir, "manager-ed25519.json");
+  const publicKeysPath = join(dataDir, "manager-pubkeys.json");
   let stored: StoredManagerKeys | null = null;
   if (existsSync(keyPath)) {
     try {
@@ -62,16 +65,23 @@ export function loadOrCreateManagerKeys(dataDir: string): ManagerKeyAuthority {
   }
 
   const current = stored;
+  const pubList: Ed25519PublicKeyEntry[] = [
+    { kid: current.active.kid, pubKey: current.active.pubKey },
+    ...(current.previous ?? []).map((k) => ({ kid: k.kid, pubKey: k.pubKey })),
+  ];
+  mkdirSync(dirname(publicKeysPath), { recursive: true, mode: 0o700 });
+  writeFileSync(publicKeysPath, `${JSON.stringify({ publicKeys: pubList }, null, 2)}\n`, {
+    mode: 0o644,
+  });
+
   return {
     keyPath,
+    publicKeysPath,
     activeKeyPair() {
       return current.active;
     },
     publicKeys() {
-      return [
-        { kid: current.active.kid, pubKey: current.active.pubKey },
-        ...(current.previous ?? []),
-      ];
+      return pubList.map((k) => ({ ...k }));
     },
     signNodeCommand<T extends SignableNodeFrame>(nodeId: string, frame: T): T {
       return signNodeFrame(frame, { nodeId, keyPair: current.active });

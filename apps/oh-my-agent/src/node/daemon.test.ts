@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -779,6 +779,47 @@ describe("NodeDaemon", () => {
         (f) => delReplies.push(f),
       );
       expect(delReplies[0]).toMatchObject({ type: "artifact.delete_res", ok: true, deleted: true });
+
+      // 6. Security regression: symlink inside :rw root pointing outside roots must NOT allow artifact.put escape.
+      const outsideDir = makeTempDir();
+      const linkInsideRw = join(rwDir, "escape-link");
+      symlinkSync(outsideDir, linkInsideRw);
+      const escapeReplies: NodeWireFrame[] = [];
+      daemon.handleFrame(
+        signNodeFrame(
+          {
+            type: "artifact.put",
+            reqId: "a-sym",
+            path: join(linkInsideRw, "pwned.txt"),
+            contentBase64: Buffer.from("escaped", "utf8").toString("base64"),
+          },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => escapeReplies.push(f),
+      );
+      expect(escapeReplies.some((f) => f.type === "node.error" && f.code === "OUTSIDE_ROOTS")).toBe(
+        true,
+      );
+
+      // 7. Security regression: git flag injection via baseRef must be rejected on workspace.diff.
+      const gitInjDone =
+        Promise.withResolvers<Extract<NodeWireFrame, { type: "workspace.diff_res" }>>();
+      daemon.handleFrame(
+        signNodeFrame(
+          {
+            type: "workspace.diff",
+            reqId: "g-inj",
+            cwd: roDir,
+            baseRef: "--output=/tmp/evil-git-write",
+          },
+          { nodeId: "node-art", keyPair: kp },
+        ),
+        (f) => {
+          if (f.type === "workspace.diff_res") gitInjDone.resolve(f);
+        },
+      );
+      const gitInj = await gitInjDone.promise;
+      expect(gitInj.error).toContain("Invalid git baseRef");
     } finally {
       daemon.stop();
     }

@@ -65,9 +65,20 @@ interface LiveManagerConn {
 interface PendingManagerAuth {
   challenge: string;
   socket: RawSocketLike;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingNodeConn {
+  connId: string;
+  nodeId: string;
+  token: string;
+  socket: RawSocketLike;
+  connectedAt: number;
+  hello?: Extract<NodeWireFrame, { type: "node.hello" }>;
 }
 
 interface LiveHubNode {
+  connId: string;
   nodeId: string;
   socket: RawSocketLike;
   connectedAt: number;
@@ -91,6 +102,7 @@ interface SplicedPtyClient {
 
 interface PendingNodeAuth {
   reqId: string;
+  connId: string;
   nodeId: string;
   socket: RawSocketLike;
   timer: ReturnType<typeof setTimeout>;
@@ -121,11 +133,13 @@ interface PendingSplice {
 
 type WsRoleData =
   | { role: "manager"; connId: string }
-  | { role: "node"; nodeId: string; token: string }
+  | { role: "node"; connId: string; nodeId: string; token: string }
   | { role: "pty"; clientId: string; terminalId: string; nodeId: string; sessionId: string }
   | { role: "ahp"; connId: string; query: string; headers: Record<string, string> };
 
 const DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
+const GLOBAL_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+const BUFFER_TTL_MS = 30_000;
 const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 export class HubServer {
@@ -147,6 +161,7 @@ export class HubServer {
 
   private manager: LiveManagerConn | null = null;
   private readonly pendingManagers = new Map<string, PendingManagerAuth>();
+  private readonly pendingNodes = new Map<string, PendingNodeConn>();
   private readonly nodes = new Map<string, LiveHubNode>();
   private readonly pendingNodeAuths = new Map<string, PendingNodeAuth>();
   private readonly ptyClients = new Map<string, SplicedPtyClient>();
@@ -158,8 +173,9 @@ export class HubServer {
   private readonly spliceByWriteKey = new Map<string, PendingSplice>();
   private readonly managerRestartBuffer = new Map<
     string,
-    { bytes: number; frames: NodeWireFrame[] }
+    { bytes: number; frames: Array<{ ts: number; size: number; frame: NodeWireFrame }> }
   >();
+  private totalRestartBufferBytes = 0;
   private readonly encoder = new TextEncoder();
 
   constructor(opts: HubServerOptions) {
@@ -295,6 +311,24 @@ export class HubServer {
     }
     this.nodes.clear();
 
+    for (const p of this.pendingManagers.values()) {
+      clearTimeout(p.timer);
+      try {
+        p.socket.close(1001, "hub shutting down");
+      } catch {
+        // ignore
+      }
+    }
+    this.pendingManagers.clear();
+    for (const p of this.pendingNodes.values()) {
+      try {
+        p.socket.close(1001, "hub shutting down");
+      } catch {
+        // ignore
+      }
+    }
+    this.pendingNodes.clear();
+
     for (const p of this.pendingNodeAuths.values()) {
       clearTimeout(p.timer);
     }
@@ -384,7 +418,7 @@ export class HubServer {
         return new Response("Missing nodeId or token", { status: 400 });
       }
       const ok = server.upgrade(req, {
-        data: { role: "node", nodeId, token },
+        data: { role: "node", connId: `nconn_${randomUUID().slice(0, 8)}`, nodeId, token },
       });
       return ok ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
     }
@@ -533,7 +567,7 @@ export class HubServer {
     }
 
     if (data.role === "node") {
-      this.onNodeSocketOpen(data.nodeId, data.token, sockLike);
+      this.onNodeSocketOpen(data.connId, data.nodeId, data.token, sockLike);
       return;
     }
 
@@ -573,14 +607,20 @@ export class HubServer {
 
     if (data.role === "node") {
       if (Buffer.byteLength(raw, "utf8") > this.maxFrameBytes) {
-        this.sendToNode(data.nodeId, {
-          type: "node.error",
-          code: "FRAME_TOO_LARGE",
-          message: `Frame exceeds ${this.maxFrameBytes} bytes limit`,
-        });
+        try {
+          ws.send(
+            serializeNodeWireFrame({
+              type: "node.error",
+              code: "FRAME_TOO_LARGE",
+              message: `Frame exceeds ${this.maxFrameBytes} bytes limit`,
+            }),
+          );
+        } catch {
+          // ignore
+        }
         return;
       }
-      this.onNodeRawMessage(data.nodeId, raw);
+      this.onNodeRawMessage(data.connId, data.nodeId, raw);
       return;
     }
 
@@ -601,7 +641,7 @@ export class HubServer {
       return;
     }
     if (data.role === "node") {
-      this.onNodeSocketClose(data.nodeId, reason || `code ${code}`);
+      this.onNodeSocketClose(data.connId, data.nodeId, reason || `code ${code}`);
       return;
     }
     if (data.role === "pty") {
@@ -628,7 +668,18 @@ export class HubServer {
 
   private onManagerSocketOpen(connId: string, socket: RawSocketLike): void {
     const challenge = randomBytes(32).toString("base64url");
-    this.pendingManagers.set(connId, { challenge, socket });
+    const timer = setTimeout(() => {
+      const p = this.pendingManagers.get(connId);
+      if (!p) return;
+      this.pendingManagers.delete(connId);
+      try {
+        p.socket.close(4001, "manager auth timeout");
+      } catch {
+        // ignore
+      }
+    }, 15_000);
+    timer.unref?.();
+    this.pendingManagers.set(connId, { challenge, socket, timer });
     socket.send(
       serializeHubWireFrame({
         type: "hub.challenge",
@@ -647,6 +698,7 @@ export class HubServer {
     if (pending) {
       if (frame.type !== "mgr.hello") return;
       if (frame.protocolVersion !== HUB_PROTOCOL_VERSION) {
+        clearTimeout(pending.timer);
         pending.socket.send(
           serializeHubWireFrame({
             type: "hub.hello_ack",
@@ -674,6 +726,7 @@ export class HubServer {
         this.managerPubKeys,
       );
       if (!verdict.ok) {
+        clearTimeout(pending.timer);
         pending.socket.send(
           serializeHubWireFrame({
             type: "hub.hello_ack",
@@ -689,6 +742,7 @@ export class HubServer {
         this.pendingManagers.delete(connId);
         return;
       }
+      clearTimeout(pending.timer);
       this.pendingManagers.delete(connId);
 
       // Replace previous Manager connection if any.
@@ -743,13 +797,17 @@ export class HubServer {
         activePtySessions: [...bindingMap.values()],
       });
 
-      // Flush bounded frames buffered during Manager restart.
+      // Flush bounded frames buffered during Manager restart (dropping expired TTL entries).
+      const cutoff = Date.now() - BUFFER_TTL_MS;
       for (const [nodeId, entry] of this.managerRestartBuffer) {
-        for (const bufferedFrame of entry.frames) {
-          this.sendToManager({ type: "hub.node_frame", nodeId, frame: bufferedFrame });
+        for (const item of entry.frames) {
+          if (item.ts >= cutoff) {
+            this.sendToManager({ type: "hub.node_frame", nodeId, frame: item.frame });
+          }
         }
       }
       this.managerRestartBuffer.clear();
+      this.totalRestartBufferBytes = 0;
       return;
     }
 
@@ -761,29 +819,61 @@ export class HubServer {
         if (!auth) return;
         clearTimeout(auth.timer);
         this.pendingNodeAuths.delete(frame.reqId);
-        const node = this.nodes.get(auth.nodeId);
-        if (!node || node.socket !== auth.socket) return;
+        const pendingNode = this.pendingNodes.get(auth.connId);
+        if (!pendingNode || pendingNode.socket !== auth.socket) return;
+        this.pendingNodes.delete(auth.connId);
 
         if (!frame.accepted) {
-          this.sendToNode(auth.nodeId, {
-            type: "node.hello_ack",
-            accepted: false,
-            protocolVersion: NODE_PROTOCOL_VERSION,
-            reason: frame.reason || "unauthorized node",
-            heartbeatMs: this.heartbeatIntervalMs,
-            pongTimeoutMs: this.pongTimeoutMs,
-            metricsMs: this.metricsIntervalMs,
-          });
-          node.socket.close(4001, frame.reason || "unauthorized node");
-          this.cleanupNode(auth.nodeId);
+          try {
+            pendingNode.socket.send(
+              serializeNodeWireFrame({
+                type: "node.hello_ack",
+                accepted: false,
+                protocolVersion: NODE_PROTOCOL_VERSION,
+                reason: frame.reason || "unauthorized node",
+                heartbeatMs: this.heartbeatIntervalMs,
+                pongTimeoutMs: this.pongTimeoutMs,
+                metricsMs: this.metricsIntervalMs,
+              }),
+            );
+            pendingNode.socket.close(4001, frame.reason || "unauthorized node");
+          } catch {
+            // ignore
+          }
           return;
         }
 
-        node.authenticated = true;
+        // Only replace an existing authenticated node AFTER the new connection passes auth.
+        const prev = this.nodes.get(auth.nodeId);
+        if (prev && prev.connId !== pendingNode.connId) {
+          this.cleanupNode(auth.nodeId, prev.connId);
+          try {
+            prev.socket.close(4000, "replaced by newer connection");
+          } catch {
+            // ignore
+          }
+        }
+
+        const liveNode: LiveHubNode = {
+          connId: pendingNode.connId,
+          nodeId: pendingNode.nodeId,
+          socket: pendingNode.socket,
+          connectedAt: pendingNode.connectedAt,
+          authenticated: true,
+          token: pendingNode.token,
+          hello: pendingNode.hello,
+          lastPingSeq: 0,
+          lastPingSentAt: null,
+          lastPongAt: Date.now(),
+          rttMs: null,
+          heartbeatTimer: null,
+        };
+        this.nodes.set(auth.nodeId, liveNode);
+
         const hb = frame.heartbeatMs ?? this.heartbeatIntervalMs;
         const pt = frame.pongTimeoutMs ?? this.pongTimeoutMs;
         const mt = frame.metricsMs ?? this.metricsIntervalMs;
-        this.startNodeHeartbeat(node, hb, pt);
+        this.startNodeHeartbeat(liveNode, hb, pt);
         this.sendToNode(auth.nodeId, {
           type: "node.hello_ack",
           accepted: true,
@@ -795,7 +885,7 @@ export class HubServer {
         this.sendToManager({
           type: "hub.node_online",
           nodeId: auth.nodeId,
-          connectedAt: node.connectedAt,
+          connectedAt: liveNode.connectedAt,
         });
         return;
       }
@@ -979,10 +1069,14 @@ export class HubServer {
   }
 
   private onManagerSocketClose(connId: string): void {
-    this.pendingManagers.delete(connId);
+    const pending = this.pendingManagers.get(connId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingManagers.delete(connId);
+    }
     if (this.manager?.id === connId) {
       this.manager = null;
-      // Fail pending in-flight HTTP requests immediately so callers can retry.
+      // Fail pending in-flight HTTP requests & SSE streams immediately so callers can retry.
       for (const [reqId, p] of this.pendingHttp) {
         clearTimeout(p.timer);
         this.pendingHttp.delete(reqId);
@@ -992,6 +1086,18 @@ export class HubServer {
             headers: { "retry-after": "2" },
           }),
         );
+      }
+      for (const [reqId, s] of this.activeHttpStreams) {
+        this.activeHttpStreams.delete(reqId);
+        s.error(new Error("Manager disconnected"));
+      }
+      for (const [ahpId, s] of this.ahpClients) {
+        this.ahpClients.delete(ahpId);
+        try {
+          s.close(1013, "manager restarting");
+        } catch {
+          // ignore
+        }
       }
       // NOTE: Deliberately do NOT disconnect Nodes or spliced PTY clients!
       // Manager restarts cleanly while Node WS and PTY streams remain alive.
@@ -1011,32 +1117,24 @@ export class HubServer {
     }
   }
 
-  private onNodeSocketOpen(nodeId: string, token: string, socket: RawSocketLike): void {
+  private onNodeSocketOpen(
+    connId: string,
+    nodeId: string,
+    token: string,
+    socket: RawSocketLike,
+  ): void {
     if (!this.manager) {
       socket.close(1013, "manager unavailable");
       return;
     }
-    const prev = this.nodes.get(nodeId);
-    if (prev && prev.socket !== socket) {
-      this.cleanupNode(nodeId);
-      try {
-        prev.socket.close(4000, "replaced by newer connection");
-      } catch {
-        // ignore
-      }
-    }
-    const now = Date.now();
-    this.nodes.set(nodeId, {
+    // Keep unauthenticated sockets isolated in pendingNodes so an unauthenticated client
+    // cannot evict an online node by guessing its nodeId.
+    this.pendingNodes.set(connId, {
+      connId,
       nodeId,
-      socket,
-      connectedAt: now,
-      authenticated: false,
       token,
-      lastPingSeq: 0,
-      lastPingSentAt: null,
-      lastPongAt: now,
-      rttMs: null,
-      heartbeatTimer: null,
+      socket,
+      connectedAt: Date.now(),
     });
   }
 
@@ -1047,7 +1145,7 @@ export class HubServer {
       const now = Date.now();
       if (node.lastPingSentAt !== null && now - node.lastPongAt > pongTimeoutMs) {
         const sock = node.socket;
-        this.onNodeSocketClose(node.nodeId, "pong timeout");
+        this.onNodeSocketClose(node.connId, node.nodeId, "pong timeout");
         try {
           sock.close(4008, "pong timeout");
         } catch {
@@ -1062,46 +1160,61 @@ export class HubServer {
     node.heartbeatTimer.unref?.();
   }
 
-  private onNodeRawMessage(nodeId: string, raw: string): void {
-    const node = this.nodes.get(nodeId);
-    if (!node) return;
+  private onNodeRawMessage(connId: string, nodeId: string, raw: string): void {
     const frame = parseNodeWireFrame(raw);
     if (!frame) return;
 
-    if (!node.authenticated) {
+    const pending = this.pendingNodes.get(connId);
+    if (pending) {
       if (frame.type !== "node.hello") return;
       if (frame.protocolVersion !== NODE_PROTOCOL_VERSION) {
-        this.sendToNode(nodeId, {
-          type: "node.hello_ack",
-          accepted: false,
-          protocolVersion: NODE_PROTOCOL_VERSION,
-          reason: `Incompatible protocolVersion ${frame.protocolVersion}`,
-          heartbeatMs: this.heartbeatIntervalMs,
-          pongTimeoutMs: this.pongTimeoutMs,
-          metricsMs: this.metricsIntervalMs,
-        });
-        node.socket.close(4001, "protocol mismatch");
-        this.cleanupNode(nodeId);
+        try {
+          pending.socket.send(
+            serializeNodeWireFrame({
+              type: "node.hello_ack",
+              accepted: false,
+              protocolVersion: NODE_PROTOCOL_VERSION,
+              reason: `Incompatible protocolVersion ${frame.protocolVersion}`,
+              heartbeatMs: this.heartbeatIntervalMs,
+              pongTimeoutMs: this.pongTimeoutMs,
+              metricsMs: this.metricsIntervalMs,
+            }),
+          );
+          pending.socket.close(4001, "protocol mismatch");
+        } catch {
+          // ignore
+        }
+        this.pendingNodes.delete(connId);
         return;
       }
-      node.hello = frame;
+      pending.hello = frame;
       const reqId = `nauth_${randomUUID().slice(0, 10)}`;
       const timer = setTimeout(() => {
         this.pendingNodeAuths.delete(reqId);
-        node.socket.close(1013, "manager auth timeout");
-        this.cleanupNode(nodeId);
+        const stillPending = this.pendingNodes.get(connId);
+        if (stillPending && stillPending.socket === pending.socket) {
+          this.pendingNodes.delete(connId);
+          try {
+            stillPending.socket.close(1013, "manager auth timeout");
+          } catch {
+            // ignore
+          }
+        }
       }, 10_000);
       timer.unref?.();
-      this.pendingNodeAuths.set(reqId, { reqId, nodeId, socket: node.socket, timer });
+      this.pendingNodeAuths.set(reqId, { reqId, connId, nodeId, socket: pending.socket, timer });
       this.sendToManager({
         type: "hub.node_auth_req",
         reqId,
         nodeId,
-        token: node.token,
+        token: pending.token,
         hello: frame,
       });
       return;
     }
+
+    const node = this.nodes.get(nodeId);
+    if (!node || node.connId !== connId || !node.authenticated) return;
 
     // Handle pong locally in Hub.
     if (frame.type === "node.pong") {
@@ -1127,13 +1240,12 @@ export class HubServer {
         }
         if (
           splice.expectedSha256 &&
-          frame.sha256 &&
-          frame.sha256.toLowerCase() !== splice.expectedSha256.toLowerCase()
+          (!frame.sha256 || frame.sha256.toLowerCase() !== splice.expectedSha256.toLowerCase())
         ) {
           this.finishSplice(splice.transferId, {
             ok: false,
             bytes: 0,
-            error: `Source artifact sha256 mismatch (expected ${splice.expectedSha256}, got ${frame.sha256})`,
+            error: `Source artifact sha256 mismatch (expected ${splice.expectedSha256}, got ${frame.sha256 ?? "missing"})`,
           });
           return;
         }
@@ -1142,14 +1254,11 @@ export class HubServer {
           transferId: splice.transferId,
           bytes: frame.bytes ?? 0,
         });
+        // Preserve signedWriteInitFrame intact — only attach contentBase64 (excluded from Ed25519
+        // preimage when signedWriteInitFrame.sha256 is set; Node B verifies sha256(bytes)).
         const writeFrame: Extract<NodeWireFrame, { type: "artifact.put" }> = {
           ...splice.signedWriteInitFrame,
           contentBase64: frame.contentBase64,
-          ...(splice.signedWriteInitFrame.sha256
-            ? {}
-            : frame.sha256
-              ? { sha256: frame.sha256 }
-              : {}),
         };
         if (!this.sendToNode(splice.toNodeId, writeFrame)) {
           this.finishSplice(splice.transferId, {
@@ -1174,12 +1283,21 @@ export class HubServer {
     }
 
     // Direct Hub-memory PTY splice: push PTY output straight to attached browser clients
-    // without bouncing through Manager (survives Manager restarts!).
+    // without bouncing through Manager (survives Manager restarts!). Emits both Coding Web
+    // `{ t: "o" | "s" }` keys and legacy `{ type: "data" | "exit" }` keys for full compatibility.
     if (frame.type === "pty.data") {
       for (const c of this.ptyClients.values()) {
         if (c.nodeId === nodeId && c.sessionId === frame.sessionId) {
           try {
-            c.socket.send(JSON.stringify({ type: "data", data: frame.data, seq: frame.seq }));
+            c.socket.send(
+              JSON.stringify({
+                t: "o",
+                d: frame.data,
+                type: "data",
+                data: frame.data,
+                seq: frame.seq,
+              }),
+            );
           } catch {
             // ignore
           }
@@ -1189,7 +1307,15 @@ export class HubServer {
       for (const c of this.ptyClients.values()) {
         if (c.nodeId === nodeId && c.sessionId === frame.sessionId) {
           try {
-            c.socket.send(JSON.stringify({ type: "data", data: frame.snapshot, seq: frame.seq }));
+            c.socket.send(
+              JSON.stringify({
+                t: "o",
+                d: frame.snapshot,
+                type: "data",
+                data: frame.snapshot,
+                seq: frame.seq,
+              }),
+            );
           } catch {
             // ignore
           }
@@ -1199,7 +1325,16 @@ export class HubServer {
       for (const c of this.ptyClients.values()) {
         if (c.nodeId === nodeId && c.sessionId === frame.sessionId) {
           try {
-            c.socket.send(JSON.stringify({ type: "exit", code: frame.code, signal: frame.signal }));
+            c.socket.send(
+              JSON.stringify({
+                t: "s",
+                status: "exited",
+                exitCode: frame.code,
+                type: "exit",
+                code: frame.code,
+                signal: frame.signal,
+              }),
+            );
           } catch {
             // ignore
           }
@@ -1216,34 +1351,49 @@ export class HubServer {
   }
 
   private bufferForManagerRestart(nodeId: string, frame: NodeWireFrame): void {
+    const now = Date.now();
     const size = Buffer.byteLength(serializeNodeWireFrame(frame), "utf8");
     const entry = this.managerRestartBuffer.get(nodeId) ?? { bytes: 0, frames: [] };
-    if (entry.bytes + size > this.maxBufferBytesPerNode) {
+    if (
+      entry.bytes + size > this.maxBufferBytesPerNode ||
+      this.totalRestartBufferBytes + size > GLOBAL_MAX_BUFFER_BYTES
+    ) {
       return;
     }
     entry.bytes += size;
-    entry.frames.push(frame);
+    this.totalRestartBufferBytes += size;
+    entry.frames.push({ ts: now, size, frame });
     this.managerRestartBuffer.set(nodeId, entry);
   }
 
   private onPtyClientMessage(client: Extract<WsRoleData, { role: "pty" }>, raw: string): void {
     try {
       const parsed = JSON.parse(raw) as {
+        t?: string;
+        d?: string;
         type?: string;
         data?: string;
         cols?: number;
         rows?: number;
       };
       if (
-        parsed.type === "resize" &&
+        (parsed.type === "resize" || parsed.t === "r") &&
         typeof parsed.cols === "number" &&
         typeof parsed.rows === "number"
       ) {
         this.sendToNode(client.nodeId, {
           type: "pty.resize",
           sessionId: client.sessionId,
-          cols: parsed.cols,
-          rows: parsed.rows,
+          cols: Math.min(500, Math.max(2, Math.floor(parsed.cols))),
+          rows: Math.min(300, Math.max(2, Math.floor(parsed.rows))),
+        });
+        return;
+      }
+      if (parsed.t === "i" && typeof parsed.d === "string") {
+        this.sendToNode(client.nodeId, {
+          type: "pty.data",
+          sessionId: client.sessionId,
+          data: parsed.d,
         });
         return;
       }
@@ -1265,9 +1415,10 @@ export class HubServer {
     });
   }
 
-  private cleanupNode(nodeId: string): void {
+  private cleanupNode(nodeId: string, expectedConnId?: string): void {
     const node = this.nodes.get(nodeId);
     if (!node) return;
+    if (expectedConnId && node.connId !== expectedConnId) return;
     if (node.heartbeatTimer) {
       clearInterval(node.heartbeatTimer);
       node.heartbeatTimer = null;
@@ -1275,11 +1426,14 @@ export class HubServer {
     this.nodes.delete(nodeId);
   }
 
-  private onNodeSocketClose(nodeId: string, reason: string): void {
+  private onNodeSocketClose(connId: string, nodeId: string, reason: string): void {
+    if (this.pendingNodes.delete(connId)) {
+      return;
+    }
     const node = this.nodes.get(nodeId);
-    if (!node) return;
+    if (!node || node.connId !== connId) return;
     const wasAuthed = node.authenticated;
-    this.cleanupNode(nodeId);
+    this.cleanupNode(nodeId, connId);
     if (wasAuthed) {
       // Abort any in-flight splice transfers touching this disconnected node.
       for (const s of [...this.pendingSplices.values()]) {

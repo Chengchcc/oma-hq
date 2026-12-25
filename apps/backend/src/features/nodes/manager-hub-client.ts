@@ -490,6 +490,13 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
       if (!connected || !transport) {
         return Promise.resolve({ ok: false, bytes: 0, error: "Hub control channel is offline" });
       }
+      if (!input.expectedSha256?.trim()) {
+        return Promise.resolve({
+          ok: false,
+          bytes: 0,
+          error: "Hub splice requires expectedSha256 to bind Ed25519 signature to exact bytes",
+        });
+      }
       const transferId = `xfer_${randomUUID().slice(0, 12)}`;
       const readReqId = `sp_rd_${randomUUID().slice(0, 10)}`;
       const writeReqId = `sp_wr_${randomUUID().slice(0, 10)}`;
@@ -502,7 +509,7 @@ export function startManagerHubClient(opts: ManagerHubClientOptions): ManagerHub
           type: "artifact.put",
           reqId: writeReqId,
           path: input.destPath,
-          ...(input.expectedSha256 ? { sha256: input.expectedSha256 } : {}),
+          sha256: input.expectedSha256,
           ...(input.force !== undefined ? { force: input.force } : {}),
         },
         { nodeId: input.toNodeId, keyPair: opts.keyPair },

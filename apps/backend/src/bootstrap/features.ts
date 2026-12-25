@@ -231,6 +231,10 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     {
       db,
       nodeGateway,
+      getLocalAllowedRoots: () => {
+        const local = nodeSvc.getNode("local");
+        return local && local.roots.length > 0 ? local.roots : [join(config.dataDir, "artifacts")];
+      },
       ...(managerHubClient
         ? {
             spliceTransfer: (input) => managerHubClient!.spliceTransfer(input),

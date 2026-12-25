@@ -1,11 +1,13 @@
+import { parseResourceUri } from "@chengchenccc/api-contract";
 import type { EntityLabels } from "../../infra/entity-labels.js";
 import { HttpError } from "../../infra/errors.js";
 /** Artifact domain model: single-file artifacts addressed by
- *  `artifacts://<folder>/<filename>` URLs, stored under backend dataDir. */
+ *  `artifacts://[@<hubId>/]<folder>/<filename>` URLs, stored under backend dataDir. */
 
 export interface ArtifactRef {
   folder: string;
   filename: string;
+  hubId?: string;
 }
 
 export interface ArtifactSource {
@@ -102,13 +104,18 @@ export interface ArtifactContent {
   size: number;
 }
 
-/** Parse `artifacts://<folder>/<filename>` into a safe ref. Throws on
+/** Parse `artifacts://[@<hubId>/]<folder>/<filename>` into a safe ref. Throws on
  *  malformed URLs / path escapes. */
 export function parseArtifactUrl(url: string): ArtifactRef {
-  const m = /^artifacts:\/\/([^?]+)$/.exec(url.trim());
-  if (!m) throw new HttpError(`invalid artifact URL: ${url}`, 400);
-  const [folder, filename] = splitPath(m[1]!);
-  return { folder, filename };
+  const parsed = parseResourceUri(url.trim());
+  if (!parsed || parsed.kind !== "artifact") {
+    throw new HttpError(`invalid artifact URL: ${url}`, 400);
+  }
+  return {
+    folder: parsed.folder,
+    filename: parsed.filename,
+    ...(parsed.hubId ? { hubId: parsed.hubId } : {}),
+  };
 }
 
 /** Split a `folder/filename` path, rejecting `../` / absolute / drive prefixes. */

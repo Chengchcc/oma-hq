@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import { parseNodeRootSpec } from "@chengchenccc/message";
 import { and, desc, eq, type SQL } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { resourceDelivery } from "../../infra/db/schema.js";
@@ -36,7 +37,65 @@ export interface ArtifactServiceOptions {
   nodeGateway?: NodeGateway;
   /** Optional 3-process Hub splice transfer (`Node A -> Hub -> Node B`, ADR 0090 Phase 4). */
   spliceTransfer?: ArtifactSpliceTransferFn;
+  /** ADR 0089 D9: allowed local root specs (`path[:ro|:rw]`) enforced on `toNode === "local"`
+   *  delivery writes so `POST /api/artifacts/deliver` cannot write arbitrary host files. */
+  getLocalAllowedRoots?: () => readonly string[];
   idGen?: () => string;
+}
+
+function canonicalizeLocalPath(target: string): string {
+  const abs = resolve(target);
+  try {
+    return realpathSync(abs);
+  } catch {
+    const trailing: string[] = [];
+    let cur = abs;
+    while (true) {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      const base = cur.slice(parent.endsWith(sep) ? parent.length : parent.length + 1);
+      trailing.unshift(base);
+      cur = parent;
+      if (existsSync(cur)) {
+        try {
+          return join(realpathSync(cur), ...trailing);
+        } catch {
+          return join(cur, ...trailing);
+        }
+      }
+    }
+  }
+}
+
+function assertLocalWriteAllowed(destPath: string, roots: readonly string[]): void {
+  if (roots.length === 0) {
+    throw new HttpError("Local artifact delivery denied: no allowed local roots configured", 403);
+  }
+  const target = canonicalizeLocalPath(destPath);
+  let bestMatch: { baseLen: number; mode: "ro" | "rw" } | null = null;
+  for (const raw of roots) {
+    const spec = parseNodeRootSpec(raw);
+    if (!spec.path) continue;
+    const base = canonicalizeLocalPath(spec.path);
+    const prefix = base.endsWith(sep) ? base : `${base}${sep}`;
+    if (target === base || target.startsWith(prefix)) {
+      if (!bestMatch || base.length > bestMatch.baseLen) {
+        bestMatch = { baseLen: base.length, mode: spec.mode };
+      }
+    }
+  }
+  if (!bestMatch) {
+    throw new HttpError(
+      `Local artifact delivery denied: "${destPath}" is outside allowed local roots`,
+      403,
+    );
+  }
+  if (bestMatch.mode === "ro") {
+    throw new HttpError(
+      `Local artifact delivery denied: "${destPath}" is inside a read-only (:ro) root`,
+      403,
+    );
+  }
 }
 
 export interface ArtifactService {
@@ -298,7 +357,7 @@ export function createArtifactService(
             await markFailed(msg);
             throw new HttpError(msg, 404);
           }
-          if (opts?.spliceTransfer) {
+          if (opts?.spliceTransfer && meta.sha256) {
             const sp = await opts.spliceTransfer({
               fromNodeId: sourceNode,
               toNodeId: toNode,
@@ -369,7 +428,8 @@ export function createArtifactService(
           return markCompleted(putRes.bytes ?? buf.byteLength, putRes.sha256 ?? sha);
         }
 
-        // Remote -> Local OR Local -> Local
+        // Remote -> Local OR Local -> Local: strictly enforce local :rw roots before touching host disk.
+        assertLocalWriteAllowed(destPath, opts?.getLocalAllowedRoots?.() ?? []);
         let buf: Buffer;
         let sha: string;
         if (sourceNode !== "local") {

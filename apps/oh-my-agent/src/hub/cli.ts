@@ -57,16 +57,20 @@ function parsePubKeyFlag(raw: string): Ed25519PublicKeyEntry | null {
 
 function loadPubKeysFile(path: string): Ed25519PublicKeyEntry[] {
   const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  // ADR 0090 D1/D2 defense-in-depth: refuse any file carrying Manager's private key.
+  if (parsed && typeof parsed === "object") {
+    const raw = JSON.stringify(parsed);
+    if (raw.includes('"privKey"')) {
+      throw new Error(
+        `Refusing to load "${path}" into Zero-DB Hub: file contains a private key (privKey). Point --manager-pubkeys-file at manager-pubkeys.json instead.`,
+      );
+    }
+  }
   const list = Array.isArray(parsed)
     ? parsed
     : parsed && typeof parsed === "object" && "publicKeys" in parsed
       ? (parsed as { publicKeys?: unknown }).publicKeys
-      : parsed && typeof parsed === "object" && "active" in parsed
-        ? [
-            (parsed as { active: Ed25519PublicKeyEntry }).active,
-            ...((parsed as { previous?: Ed25519PublicKeyEntry[] }).previous ?? []),
-          ]
-        : [];
+      : [];
   if (!Array.isArray(list)) return [];
   return list
     .filter((k): k is Ed25519PublicKeyEntry =>

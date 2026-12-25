@@ -715,3 +715,36 @@ test("migration 0079 adds project.delivery_mode defaulting to branch", () => {
     /* best-effort cleanup */
   }
 });
+
+test("migrations 0083-0084 add ADR 0089 placement columns and resource_delivery table", () => {
+  const tmpPath = `/tmp/test-backend-db-adr89-${Math.random().toString(36).slice(2, 8)}.db`;
+  const db = openDb(tmpPath);
+  const projectCols = (
+    db.query("PRAGMA table_info('project')").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  expect(projectCols).toContain("node_id");
+  expect(projectCols).toContain("local_path");
+
+  const artifactCols = (
+    db.query("PRAGMA table_info('artifact')").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  expect(artifactCols).toContain("node_id");
+  expect(artifactCols).toContain("node_path");
+
+  const wfCols = (
+    db.query("PRAGMA table_info('workflow_execution')").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  expect(wfCols).toContain("node_id");
+
+  const tables = (
+    db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>
+  ).map((t) => t.name);
+  expect(tables).toContain("resource_delivery");
+
+  db.close();
+  try {
+    unlinkSync(tmpPath);
+  } catch {
+    /* best-effort cleanup */
+  }
+});

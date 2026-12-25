@@ -135,6 +135,7 @@ describe("ADR 0089 Phase C / ADR 0090 Phase 4: remote artifact download & cross-
     const service = createArtifactService(port, {
       db,
       nodeGateway: fakeGateway,
+      getLocalAllowedRoots: () => [`${join(dir, "local-copy")}:rw`, `${join(dir, "local-ro")}:ro`],
       spliceTransfer: async (input) => {
         spliceCalls += 1;
         return {
@@ -269,7 +270,7 @@ describe("ADR 0089 Phase C / ADR 0090 Phase 4: remote artifact download & cross-
     expect(spliceRes.status).toBe(201);
     expect(spliceCalls).toBe(1);
 
-    // 6. Local -> Local delivery writes to destination path cleanly.
+    // 6. Local -> Local delivery writes inside :rw root and rejects outside roots or :ro root with 403.
     const localDest = join(dir, "local-copy", "app.txt");
     const localDel = await service.deliver({
       artifactUrl: meta.url,
@@ -278,6 +279,32 @@ describe("ADR 0089 Phase C / ADR 0090 Phase 4: remote artifact download & cross-
     });
     expect(localDel.status).toBe("completed");
     expect(readFileSync(localDest, "utf8")).toBe("build-v2");
+
+    const outsideRes = await app.handle(
+      new Request("http://localhost/api/artifacts/deliver", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          artifactUrl: meta.url,
+          toNode: "local",
+          destPath: join(dir, "escape.txt"),
+        }),
+      }),
+    );
+    expect(outsideRes.status).toBe(403);
+
+    const roRes = await app.handle(
+      new Request("http://localhost/api/artifacts/deliver", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          artifactUrl: meta.url,
+          toNode: "local",
+          destPath: join(dir, "local-ro", "blocked.txt"),
+        }),
+      }),
+    );
+    expect(roRes.status).toBe(403);
 
     // 7. GET /api/artifacts/deliveries lists recorded audit rows.
     const listRes = await app.handle(

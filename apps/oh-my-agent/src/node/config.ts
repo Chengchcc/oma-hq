@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import {
   type Ed25519PublicKeyEntry,
   type NodeRootMode,
@@ -87,12 +87,30 @@ export function clearLinkConfig(paths: NodePaths): void {
   }
 }
 
-function canonicalizePath(target: string): string {
+/** Resolve `target` to its canonical real path, walking up to the nearest
+ *  existing ancestor when the leaf does not exist yet so symlink escapes on
+ *  newly created files (e.g. `artifact.put`) cannot bypass `:ro`/`:rw` roots. */
+export function canonicalizePath(target: string): string {
   const abs = resolve(target);
   try {
     return realpathSync(abs);
   } catch {
-    return abs;
+    const trailing: string[] = [];
+    let cur = abs;
+    while (true) {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      const base = cur.slice(parent.endsWith(sep) ? parent.length : parent.length + 1);
+      trailing.unshift(base);
+      cur = parent;
+      if (existsSync(cur)) {
+        try {
+          return join(realpathSync(cur), ...trailing);
+        } catch {
+          return join(cur, ...trailing);
+        }
+      }
+    }
   }
 }
 

@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseNodeRootSpec } from "@chengchenccc/message";
 import type { BackendConfig } from "../config.js";
 import type { AgentService } from "../features/agent/index.js";
 import {
@@ -74,7 +75,9 @@ export function wireCodingAndWorktrees(deps: CodingWiringDeps) {
       if (!nodeGateway.isNodeOnline(requestedNodeId)) {
         throw new ConflictError(`Machine "${node.name}" (${requestedNodeId}) is offline`);
       }
-      const remoteCwd = opts?.cwd?.trim() || node.roots[0];
+      const parsedRoots = node.roots.map((r) => parseNodeRootSpec(r));
+      const preferredRoot = parsedRoots.find((r) => r.mode === "rw") ?? parsedRoots[0];
+      const remoteCwd = opts?.cwd?.trim() || preferredRoot?.path;
       if (!remoteCwd) {
         throw new ValidationError(
           `Machine "${node.name}" has no allowed root directory. Start oma link with --root <dir> or specify a directory.`,

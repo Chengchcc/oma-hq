@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { identityTextOf } from "../features/agent/agent-identity.js";
 import type { AgentService } from "../features/agent/service.js";
@@ -87,6 +88,7 @@ export function createEraSpanRecorders(deps: {
         // "none" groups every run of an agent that has no written persona yet.
         "agent.version": persona === null ? "none" : contentVersion(persona),
         "agent.source": seededAgents().has(run.agentId) ? "builtin" : "local",
+        "hub.id": hostname(),
         "node.id": nodeId,
         "node.name": nodeInfo?.name ?? nodeId,
         "node.kind": nodeInfo?.kind ?? (nodeId === "local" ? "local" : "remote"),
