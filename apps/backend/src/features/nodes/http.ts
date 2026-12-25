@@ -1,6 +1,6 @@
 import { Elysia, t } from "elysia";
 import { NotFoundError } from "../../infra/domain-errors.js";
-import type { NodeGateway } from "./gateway.js";
+import type { NodeGateway, NodeSocketLike } from "./gateway.js";
 import type { NodeService } from "./service.js";
 
 export interface NodeRoutesOptions {
@@ -170,7 +170,15 @@ export function nodeRoutes(service: NodeService, gateway: NodeGateway, opts?: No
           ws.close(4001, "unauthorized node");
           return;
         }
-        gateway.handleSocketOpen(nodeId, ws);
+        // Store a stable NodeSocketLike adapter on `ws.data` because Elysia creates a fresh
+        // wrapper object for `open()` vs `close()`, which otherwise broke `conn.socket === socket`
+        // identity checks in `gateway.handleSocketClose()`.
+        const adapter: NodeSocketLike = {
+          send: (data) => ws.send(data),
+          close: (code, reason) => ws.close(code, reason),
+        };
+        (ws.data as Record<string, unknown>).__nodeSocket = adapter;
+        gateway.handleSocketOpen(nodeId, adapter);
       },
       message(ws, message) {
         const { nodeId } = ws.data.query;
@@ -179,7 +187,12 @@ export function nodeRoutes(service: NodeService, gateway: NodeGateway, opts?: No
       },
       close(ws, code, reason) {
         const { nodeId } = ws.data.query;
-        gateway.handleSocketClose(nodeId, ws, reason || `code ${code}`);
+        const adapter = (ws.data as Record<string, unknown>).__nodeSocket as
+          | NodeSocketLike
+          | undefined;
+        if (adapter) {
+          gateway.handleSocketClose(nodeId, adapter, reason || `code ${code}`);
+        }
       },
     });
 }
