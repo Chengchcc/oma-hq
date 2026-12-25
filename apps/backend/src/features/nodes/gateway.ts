@@ -12,6 +12,7 @@ import {
   type NodeWireFrame,
   parseNodeWireFrame,
   type SignableNodeFrame,
+  type SkillSyncFile,
   serializeNodeWireFrame,
 } from "@chengchenccc/message";
 import { signNodeFrame } from "@chengchenccc/message/node";
@@ -113,8 +114,22 @@ export interface NodeGateway {
       env?: Readonly<Record<string, string | undefined>>;
       label?: string;
       productToolsManifest?: readonly unknown[];
+      /** ADR 0089 D3: node-scoped MCP servers materialized into remote `<cwd>/.mcp.json`. */
+      mcpServers?: Readonly<Record<string, Record<string, unknown>>>;
     },
   ): AcpTransport;
+  /** ADR 0089 D6: push one content-hashed skill bundle chunk to a remote Node. */
+  syncSkillBundle(
+    nodeId: string,
+    input: {
+      bundleId: string;
+      contentHash: string;
+      files: readonly SkillSyncFile[];
+      reset?: boolean;
+      commit?: boolean;
+    },
+    timeoutMs?: number,
+  ): Promise<{ rootPath: string; skipped: boolean }>;
   openRemotePty(
     nodeId: string,
     opts: {
@@ -176,6 +191,15 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     {
       nodeId: string;
       resolve: (res: RemoteGitInspectResult) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  const pendingSkillSyncs = new Map<
+    string,
+    {
+      nodeId: string;
+      resolve: (res: { rootPath: string; skipped: boolean }) => void;
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
     }
@@ -509,6 +533,19 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
         }
         return;
       }
+      case "skill.sync_res": {
+        const pending = pendingSkillSyncs.get(frame.reqId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingSkillSyncs.delete(frame.reqId);
+          if (frame.error || !frame.rootPath) {
+            pending.reject(new Error(frame.error || "skill.sync failed on remote node"));
+          } else {
+            pending.resolve({ rootPath: frame.rootPath, skipped: Boolean(frame.skipped) });
+          }
+        }
+        return;
+      }
       case "node.error": {
         if (frame.sessionId) {
           ptyCallbacks.get(frame.sessionId)?.onData(`\r\n[node error] ${frame.message}\r\n`, 0);
@@ -532,6 +569,12 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       if (pending.nodeId !== nodeId) continue;
       clearTimeout(pending.timer);
       pendingGitInspects.delete(reqId);
+      pending.reject(new Error(`Target node "${nodeId}" disconnected`));
+    }
+    for (const [reqId, pending] of [...pendingSkillSyncs.entries()]) {
+      if (pending.nodeId !== nodeId) continue;
+      clearTimeout(pending.timer);
+      pendingSkillSyncs.delete(reqId);
       pending.reject(new Error(`Target node "${nodeId}" disconnected`));
     }
   }
@@ -711,6 +754,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       env?: Readonly<Record<string, string | undefined>>;
       label?: string;
       productToolsManifest?: readonly unknown[];
+      mcpServers?: Readonly<Record<string, Record<string, unknown>>>;
     },
   ): AcpTransport {
     if (!connections.has(nodeId)) {
@@ -799,6 +843,9 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
         ...(opts.productToolsManifest && opts.productToolsManifest.length > 0
           ? { productToolsManifest: [...opts.productToolsManifest] }
           : {}),
+        ...(opts.mcpServers && Object.keys(opts.mcpServers).length > 0
+          ? { mcpServers: { ...opts.mcpServers } }
+          : {}),
       }),
     );
 
@@ -880,6 +927,48 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
     });
   }
 
+  function syncSkillBundle(
+    nodeId: string,
+    input: {
+      bundleId: string;
+      contentHash: string;
+      files: readonly SkillSyncFile[];
+      reset?: boolean;
+      commit?: boolean;
+    },
+    timeoutMs = 15_000,
+  ): Promise<{ rootPath: string; skipped: boolean }> {
+    if (!connections.has(nodeId)) {
+      return Promise.reject(new Error(`Target node "${nodeId}" is offline`));
+    }
+    const reqId = `sksync_${randomUUID().slice(0, 12)}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingSkillSyncs.delete(reqId);
+        reject(new Error(`Remote skill.sync timed out on node "${nodeId}"`));
+      }, timeoutMs);
+      timer.unref?.();
+      pendingSkillSyncs.set(reqId, { nodeId, resolve, reject, timer });
+      const ok = sendFrame(
+        nodeId,
+        maybeSign(nodeId, {
+          type: "skill.sync",
+          reqId,
+          bundleId: input.bundleId,
+          contentHash: input.contentHash,
+          files: [...input.files],
+          ...(input.reset !== undefined ? { reset: input.reset } : {}),
+          ...(input.commit !== undefined ? { commit: input.commit } : {}),
+        }),
+      );
+      if (!ok) {
+        clearTimeout(timer);
+        pendingSkillSyncs.delete(reqId);
+        reject(new Error(`Failed to send skill.sync to node "${nodeId}"`));
+      }
+    });
+  }
+
   function dispose(): void {
     for (const [nodeId] of [...connections.entries()]) {
       disconnectNode(nodeId, "hub shutting down");
@@ -902,6 +991,7 @@ export function createNodeGateway(service: NodeService, opts?: NodeGatewayOption
       return () => linkListeners.delete(listener);
     },
     spawnAcp,
+    syncSkillBundle,
     openRemotePty,
     writeRemotePty,
     resizeRemotePty,

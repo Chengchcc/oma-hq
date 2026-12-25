@@ -5,6 +5,8 @@ export interface McpServerRow {
   serverId: string;
   name: string;
   transport: "stdio" | "sse";
+  /** ADR 0089 D3: execution node owning this MCP server ("local" or remote nodeId). */
+  nodeId: string;
   command: string | null;
   args: string[] | null;
   env: Record<string, string> | null;
@@ -33,6 +35,8 @@ export interface AgentMcpAssignment {
 export interface CreateMcpServerInput {
   name: string;
   transport: "stdio" | "sse";
+  /** ADR 0089 D3: target execution node id (defaults to "local"). */
+  nodeId?: string;
   command?: string;
   args?: string[];
   env?: Record<string, string>;
@@ -42,6 +46,8 @@ export interface CreateMcpServerInput {
 
 export interface UpdateMcpServerInput {
   name?: string;
+  /** ADR 0089 D3: reassign execution node id. */
+  nodeId?: string;
   command?: string;
   args?: string[];
   env?: Record<string, string>;

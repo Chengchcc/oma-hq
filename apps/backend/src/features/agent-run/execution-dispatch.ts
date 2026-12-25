@@ -215,17 +215,30 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
     // The product tool consults the same hits when the model dispatches with
     // gaps: evidence first, question second.
     deps.onRecall?.(runId, recalled.hits);
-    // H1: the bridge is the ONLY author of workspace config files. Rewrite
-    // from the DB source of truth right before spawn so an agent-tampered
-    // .mcp.json (forged product-tools server, run-token exfil) never mounts.
-    const mcpBridge =
-      (await deps.rewriteWorkspaceBridge?.(run.agentId, workspace.root)) ?? undefined;
-    // ADR 0090 D7: freeze target execution node once before span meta + spawn.
+    // ADR 0090 D7: freeze target execution node once before MCP bridge, span meta, skill sync & spawn.
     const resolvedNodeId = (await deps.resolveNodeId?.(run)) ?? undefined;
+    // H1 + ADR 0089 D3: the bridge is the ONLY author of workspace config files.
+    // Rewrite local `.mcp.json` from source of truth, or collect node-scoped MCP
+    // entries for remote `acp.spawn` materialization.
+    const mcpBridge =
+      (await deps.rewriteWorkspaceBridge?.(run.agentId, workspace.root, resolvedNodeId)) ??
+      undefined;
     // ADR 0087: the persona version must be read before the child starts;
     // telemetry is best-effort and never blocks the run.
     if (deps.recordRunSpanMeta) {
       await deps.recordRunSpanMeta(run, resolvedNodeId).catch(() => {});
+    }
+    // ADR 0089 D6: when running on a remote Node, materialize Hub skillRoots
+    // into the Node's local cache and rewrite `_meta["my-agent-team/skillRoots"]`.
+    let remoteSkillRoots: readonly string[] | undefined;
+    if (
+      resolvedNodeId &&
+      resolvedNodeId !== "local" &&
+      run.skillRoots &&
+      run.skillRoots.length > 0 &&
+      deps.syncRemoteSkillRoots
+    ) {
+      remoteSkillRoots = await deps.syncRemoteSkillRoots(resolvedNodeId, run.skillRoots);
     }
     // Hydrate artifact-backed image blocks on demand (e.g. direct URL sends or replays).
     let hydratedInput = input;
@@ -267,6 +280,7 @@ export function createExecutionDispatcher(ctx: ExecutionDispatchCtx): {
         recallBlock,
         mcpBridge,
         resolvedNodeId,
+        remoteSkillRoots,
       ),
     );
     resumeInbox.delete(runId);

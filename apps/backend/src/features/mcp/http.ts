@@ -4,6 +4,7 @@ import { McpServerNotFoundError, type McpService, McpValidationError } from "./s
 const createBody = t.Object({
   name: t.String({ minLength: 1 }),
   transport: t.Union([t.Literal("stdio"), t.Literal("sse")]),
+  nodeId: t.Optional(t.String({ minLength: 1 })),
   command: t.Optional(t.String()),
   args: t.Optional(t.Array(t.String())),
   env: t.Optional(t.Record(t.String(), t.String())),
@@ -13,6 +14,7 @@ const createBody = t.Object({
 
 const updateBody = t.Object({
   name: t.Optional(t.String()),
+  nodeId: t.Optional(t.String({ minLength: 1 })),
   command: t.Optional(t.String()),
   args: t.Optional(t.Array(t.String())),
   env: t.Optional(t.Record(t.String(), t.String())),

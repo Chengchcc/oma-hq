@@ -28,8 +28,9 @@ export interface McpService {
   delete(serverId: string): Promise<void>;
   listAssignments(agentId: string): Promise<AgentMcpAssignment[]>;
   setAgentServers(agentId: string, entries: AgentMcpAssignment[]): Promise<void>;
-  /** Assigned AND enabled servers (the workspace bridge's input). */
-  listForAgent(agentId: string): Promise<McpServerRow[]>;
+  /** Assigned AND enabled servers (the workspace bridge's input).
+   *  When `opts.nodeId` is given, filters to servers owned by that execution node (ADR 0089 D3). */
+  listForAgent(agentId: string, opts?: { nodeId?: string }): Promise<McpServerRow[]>;
   /** Raw (unmasked) single server — the edit form's source of truth. */
   getServer(serverId: string): McpServerRow;
   /** Explicit probe: reconnects and reports manager status + tool count. */
@@ -118,6 +119,7 @@ export function createMcpService(deps: {
         serverId,
         name: input.name,
         transport: input.transport,
+        nodeId: input.nodeId?.trim() || "local",
         command: input.command ?? null,
         args: input.args ? JSON.stringify(input.args) : "[]",
         env: input.env ? JSON.stringify(input.env) : "{}",
@@ -133,6 +135,7 @@ export function createMcpService(deps: {
       requireServer(serverId);
       const patch: {
         name?: string;
+        nodeId?: string;
         command?: string | null;
         args?: string | null;
         env?: string | null;
@@ -140,6 +143,7 @@ export function createMcpService(deps: {
         url?: string | null;
       } = {};
       if (input.name !== undefined) patch.name = input.name;
+      if (input.nodeId !== undefined) patch.nodeId = input.nodeId.trim() || "local";
       if (input.command !== undefined) patch.command = input.command;
       if (input.args !== undefined) patch.args = JSON.stringify(input.args);
       if (input.env !== undefined) patch.env = JSON.stringify(input.env);
@@ -166,10 +170,11 @@ export function createMcpService(deps: {
       }
       for (const e of entries) requireServer(e.serverId);
       await deps.setAgentMcpServers(agentId, entries);
-      // Connect enabled servers for status display; disconnect the rest.
+      // Connect enabled Hub-local servers for status display; remote-node servers
+      // run on their target Node (ADR 0089 D3) and are not probed on Hub.
       for (const e of entries) {
         const row = requireServer(e.serverId);
-        if (e.enabled) {
+        if (e.enabled && row.nodeId === "local") {
           void deps.mcpClientManager
             .connect({
               serverId: row.serverId,
@@ -188,12 +193,18 @@ export function createMcpService(deps: {
         }
       }
     },
-    async listForAgent(agentId: string): Promise<McpServerRow[]> {
+    async listForAgent(agentId: string, opts?: { nodeId?: string }): Promise<McpServerRow[]> {
       const assigned = (await deps.getAgentMcpServers(agentId))
         .filter((a) => a.enabled)
         .map((a) => a.serverId);
       const byId = new Map(deps.port.list().map((r) => [r.serverId, r]));
-      return assigned.map((id) => byId.get(id)).filter((r): r is McpServerRow => r !== undefined);
+      const rows = assigned
+        .map((id) => byId.get(id))
+        .filter((r): r is McpServerRow => r !== undefined);
+      if (opts?.nodeId) {
+        return rows.filter((r) => r.nodeId === opts.nodeId);
+      }
+      return rows;
     },
 
     getServer(serverId: string): McpServerRow {

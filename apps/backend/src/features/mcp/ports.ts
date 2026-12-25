@@ -4,6 +4,7 @@ export interface CreateMcpServerRecord {
   serverId: string;
   name: string;
   transport: string;
+  nodeId?: string;
   command: string | null;
   args: string;
   env: string;
@@ -15,6 +16,7 @@ export interface CreateMcpServerRecord {
 
 export interface UpdateMcpServerRecord {
   name?: string;
+  nodeId?: string;
   command?: string | null;
   args?: string | null;
   env?: string | null;

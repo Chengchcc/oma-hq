@@ -15,6 +15,7 @@ function makeInMemoryPort(): McpServerPort {
         serverId: rec.serverId,
         name: rec.name,
         transport: rec.transport === "sse" ? "sse" : "stdio",
+        nodeId: rec.nodeId ?? "local",
         command: rec.command ?? null,
         args: rec.args ? (JSON.parse(rec.args) as string[]) : [],
         env: rec.env ? (JSON.parse(rec.env) as Record<string, string>) : {},
@@ -32,6 +33,7 @@ function makeInMemoryPort(): McpServerPort {
       const next: McpServerRow = {
         ...cur,
         ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.nodeId !== undefined ? { nodeId: patch.nodeId } : {}),
         ...(patch.command !== undefined ? { command: patch.command } : {}),
         ...(patch.url !== undefined ? { url: patch.url } : {}),
         updatedAt: patch.updatedAt,

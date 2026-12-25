@@ -45,6 +45,9 @@ export interface BackendRunInput<K extends string = string> {
   /** Per-run secret env values corresponding to placeholders in `.mcp.json`
    *  (e.g. user MCP server env/headers). Delivered only via spawn env. */
   readonly mcpEnv?: Readonly<Record<string, string>>;
+  /** ADR 0089 D3: node-scoped MCP servers (already secret-sanitized) injected
+   *  into remote `<cwd>/.mcp.json` by NodeDaemon at `acp.spawn`. */
+  readonly remoteMcpServers?: Readonly<Record<string, Record<string, unknown>>>;
   /** Fully-qualified MCP tool names (mcp__<server>__<tool>) exempt from
    *  the child's permission classifier — the product's own read
    *  surfaces. Absent = every mounted MCP tool is gated. */

@@ -1,6 +1,6 @@
 # ADR 0089: 分布式资源寻址（Hub 前缀 URL）与节点物化（MCP / Projects / Artifacts / Skills / Workflow）
 
-- **状态**：Proposed（2026-12-24 设计定稿，按阶段实现）
+- **状态**：Accepted / Partially Implemented（2026-12-25 已优先落地 D6 Skill 同步重写 `skillRoots` 与 D3 节点级 MCP `nodeId` 注入；其余阶段按需推进）
 - **日期**：2026-12-24
 - **相关**：[ADR 0088](./0088-hub-relay-and-remote-nodes.md)、[ADR 0090](./0090-three-process-node-hub-manager.md)、[ADR 0022](./0022-mcp-catalog-and-knowledge-packs.md)、[ADR 0023](./0023-project-worktree-workspace.md)、[ADR 0076](./0076-project-push-agent-branches.md)、[ADR 0077](./0077-requirement-owns-the-workspace.md)、[ADR 0083](./0083-coding-workspace-herdr-dual-view.md)、[单一本体 URI 语法](../../packages/api-contract/src/resource-uri.ts)
 

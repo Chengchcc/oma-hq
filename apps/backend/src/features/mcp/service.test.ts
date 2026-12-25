@@ -172,6 +172,41 @@ describe("McpService (unified catalog, ADR 0022)", () => {
     // The catalog row is gone; listForAgent resolves only existing ids.
     expect(await svc.listForAgent("agent-3")).toHaveLength(0);
   });
+
+  test("ADR 0089 D3: scopes MCP servers by nodeId and skips Hub connect for remote-node servers", async () => {
+    const localSrv = await svc.create({ name: "hub-mcp", transport: "stdio", command: "echo" });
+    const macSrv = await svc.create({
+      name: "mac-local-mcp",
+      transport: "stdio",
+      nodeId: "node_mac",
+      command: "npx",
+      args: ["-y", "mac-tool"],
+    });
+    expect(localSrv.nodeId).toBe("local");
+    expect(macSrv.nodeId).toBe("node_mac");
+
+    const beforeConnects = connectCalls.length;
+    await svc.setAgentServers("agent-remote", [
+      { serverId: localSrv.serverId, enabled: true },
+      { serverId: macSrv.serverId, enabled: true },
+    ]);
+    // Only the Hub-local server is probed by Hub's McpClientManager.
+    expect(connectCalls.slice(beforeConnects)).toEqual([localSrv.serverId]);
+
+    expect(
+      (await svc.listForAgent("agent-remote", { nodeId: "local" })).map((s) => s.name),
+    ).toEqual(["hub-mcp"]);
+    expect(
+      (await svc.listForAgent("agent-remote", { nodeId: "node_mac" })).map((s) => s.name),
+    ).toEqual(["mac-local-mcp"]);
+
+    // Updating nodeId reassigns ownership cleanly.
+    const moved = await svc.update(macSrv.serverId, { nodeId: "node_gpu" });
+    expect(moved.nodeId).toBe("node_gpu");
+    expect(
+      (await svc.listForAgent("agent-remote", { nodeId: "node_gpu" })).map((s) => s.name),
+    ).toEqual(["mac-local-mcp"]);
+  });
 });
 
 describe("McpService runtime status overlay", () => {

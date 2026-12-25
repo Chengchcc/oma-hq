@@ -108,7 +108,21 @@ export interface AgentRunExecutionDeps {
   readonly rewriteWorkspaceBridge?: (
     agentId: string,
     root: string,
-  ) => Promise<{ env: Record<string, string>; expandableVars: string[] } | undefined>;
+    nodeId?: string,
+  ) => Promise<
+    | {
+        env: Record<string, string>;
+        expandableVars: string[];
+        remoteMcpServers?: Record<string, Record<string, unknown>>;
+      }
+    | undefined
+  >;
+  /** ADR 0089 D6: materialize Hub skillRoots onto a remote execution Node and
+   *  return the Node-local cache paths for `_meta["my-agent-team/skillRoots"]`. */
+  readonly syncRemoteSkillRoots?: (
+    nodeId: string,
+    skillRoots: readonly string[],
+  ) => Promise<readonly string[]>;
   /** Hydrates an artifact-backed ImageBlock (`base64 === ""` + `url: "artifacts://..."`)
    *  into base64 bytes right before sending to the model harness. */
   readonly hydrateImageUrl?: (url: string) => Promise<string | null>;

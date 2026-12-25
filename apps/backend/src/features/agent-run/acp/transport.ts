@@ -85,6 +85,8 @@ export type AcpSpawn = (command: {
   readonly env: Readonly<Record<string, string | undefined>>;
   /** ADR 0088: target execution node id ("local" or remote nodeId). */
   readonly nodeId?: string;
+  /** ADR 0089 D3: node-scoped MCP servers materialized into remote `<cwd>/.mcp.json`. */
+  readonly mcpServers?: Readonly<Record<string, Record<string, unknown>>>;
 }) => AcpTransport;
 
 export function createNodeSpawn(graceMs: number): AcpSpawn {

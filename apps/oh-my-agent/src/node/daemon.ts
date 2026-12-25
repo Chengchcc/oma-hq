@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { arch, hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import {
   type Ed25519PublicKeyEntry,
   NODE_CAPABILITIES,
@@ -207,6 +207,14 @@ export class NodeDaemon {
         error: verdict.reason,
       });
       reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
+    } else if (frame.type === "skill.sync") {
+      reply({
+        type: "skill.sync_res",
+        reqId: frame.reqId,
+        bundleId: frame.bundleId,
+        error: verdict.reason,
+      });
+      reply({ type: "node.error", code: "INVALID_SIGNATURE", message: verdict.reason });
     }
     return false;
   }
@@ -315,17 +323,20 @@ export class NodeDaemon {
         case "acp.spawn": {
           if (!this.checkCommandSignature(frame, reply)) return;
           let spawnEnv = frame.env;
-          if (
+          const wantsTunnel = Boolean(
             spawnEnv &&
-            (spawnEnv.OMA_MCP_TUNNEL === "1" ||
-              spawnEnv.PRODUCT_TOOLS_MCP_URL === "__node_tunnel__")
-          ) {
+              (spawnEnv.OMA_MCP_TUNNEL === "1" ||
+                spawnEnv.PRODUCT_TOOLS_MCP_URL === "__node_tunnel__"),
+          );
+          if (wantsTunnel) {
             const proxyUrl = this.ensureMcpProxy();
             spawnEnv = { ...spawnEnv, PRODUCT_TOOLS_MCP_URL: `${proxyUrl}/sse` };
-            this.injectRemoteMcpConfig(frame.cwd, `${proxyUrl}/sse`);
+            this.injectRemoteMcpConfig(frame.cwd, `${proxyUrl}/sse`, frame.mcpServers);
             if (frame.productToolsManifest && frame.productToolsManifest.length > 0) {
               this.injectRemoteProductToolsManifest(frame.cwd, frame.productToolsManifest);
             }
+          } else if (frame.mcpServers && Object.keys(frame.mcpServers).length > 0) {
+            this.injectRemoteMcpConfig(frame.cwd, undefined, frame.mcpServers);
           }
           this.acpHost.spawn({
             streamId: frame.streamId,
@@ -391,6 +402,11 @@ export class NodeDaemon {
         case "git.inspect": {
           if (!this.checkCommandSignature(frame, reply)) return;
           void this.handleGitInspect(frame.reqId, frame.cwd, reply);
+          return;
+        }
+        case "skill.sync": {
+          if (!this.checkCommandSignature(frame, reply)) return;
+          this.handleSkillSync(frame, reply);
           return;
         }
         default:
@@ -581,9 +597,94 @@ export class NodeDaemon {
     return `http://127.0.0.1:${this.mcpServer.port}`;
   }
 
-  /** Merge the local loopback SSE proxy into `<cwd>/.mcp.json` so any ACP harness
-   *  running on this Node can reach Hub `product-tools` over the existing WS link. */
-  injectRemoteMcpConfig(cwd: string, sseUrl: string): void {
+  /** ADR 0089 D6: materialize Hub skill bundle into `<nodeDir>/skill-cache/<bundleId>/<hash>`
+   *  with content-hash deduplication and strict relative-path traversal checks. */
+  private handleSkillSync(
+    frame: Extract<NodeWireFrame, { type: "skill.sync" }>,
+    reply: FrameSender,
+  ): void {
+    const safeSeg = (raw: string) => raw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80) || "bundle";
+    const cacheBase = resolve(this.paths.dir, "skill-cache");
+    const rootPath = resolve(cacheBase, safeSeg(frame.bundleId), safeSeg(frame.contentHash));
+    if (!rootPath.startsWith(`${cacheBase}${sep}`)) {
+      reply({
+        type: "skill.sync_res",
+        reqId: frame.reqId,
+        bundleId: frame.bundleId,
+        error: "Invalid skill bundle target path",
+      });
+      return;
+    }
+
+    const markerPath = join(rootPath, ".sync-complete");
+    const reset = frame.reset !== false;
+    const commit = frame.commit !== false;
+    try {
+      if (reset && existsSync(markerPath)) {
+        const existingHash = readFileSync(markerPath, "utf8").trim();
+        if (existingHash === frame.contentHash) {
+          reply({
+            type: "skill.sync_res",
+            reqId: frame.reqId,
+            bundleId: frame.bundleId,
+            rootPath,
+            skipped: true,
+          });
+          return;
+        }
+      }
+      if (reset && existsSync(rootPath)) {
+        rmSync(rootPath, { recursive: true, force: true });
+      }
+      mkdirSync(rootPath, { recursive: true, mode: 0o700 });
+
+      for (const file of frame.files) {
+        const rel = file.relativePath.replace(/\\/g, "/");
+        if (
+          !rel ||
+          rel.startsWith("/") ||
+          rel.split("/").some((seg) => !seg || seg === "." || seg === "..")
+        ) {
+          throw new Error(`Unsafe skill relative path: ${file.relativePath}`);
+        }
+        const dest = resolve(rootPath, rel);
+        if (!dest.startsWith(`${rootPath}${sep}`)) {
+          throw new Error(`Skill path escapes bundle root: ${file.relativePath}`);
+        }
+        mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+        const payload =
+          file.encoding === "base64" ? Buffer.from(file.content, "base64") : file.content;
+        writeFileSync(dest, payload, { mode: 0o600 });
+      }
+
+      if (commit) {
+        writeFileSync(markerPath, `${frame.contentHash}\n`, { mode: 0o600 });
+      }
+      reply({
+        type: "skill.sync_res",
+        reqId: frame.reqId,
+        bundleId: frame.bundleId,
+        rootPath,
+        skipped: false,
+      });
+    } catch (err) {
+      reply({
+        type: "skill.sync_res",
+        reqId: frame.reqId,
+        bundleId: frame.bundleId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** Merge node-scoped MCP servers (ADR 0089 D3) and the local loopback SSE proxy into
+   *  `<cwd>/.mcp.json` so any ACP harness running on this Node reaches both Hub `product-tools`
+   *  and this machine's own private stdio/sse MCP servers. */
+  injectRemoteMcpConfig(
+    cwd: string,
+    sseUrl?: string,
+    extraServers?: Readonly<Record<string, Record<string, unknown>>>,
+  ): void {
     if (!isPathAllowed(cwd, this.roots) || !existsSync(cwd)) return;
     const mcpPath = join(cwd, ".mcp.json");
     let existing: { mcpServers?: Record<string, unknown>; [k: string]: unknown } = {};
@@ -597,19 +698,25 @@ export class NodeDaemon {
         existing = {};
       }
     }
+    const mergedServers: Record<string, unknown> = {
+      ...(existing.mcpServers ?? {}),
+      ...(extraServers ?? {}),
+      ...(sseUrl
+        ? {
+            "product-tools": {
+              type: "sse",
+              url: sseUrl,
+              bearerTokenEnv: "PRODUCT_TOOLS_RUN_TOKEN",
+              bearer_token_env_var: "PRODUCT_TOOLS_RUN_TOKEN",
+              headers: { Authorization: "Bearer ${PRODUCT_TOOLS_RUN_TOKEN}" },
+              timeoutMs: 30_000,
+            },
+          }
+        : {}),
+    };
     const next = {
       ...existing,
-      mcpServers: {
-        ...(existing.mcpServers ?? {}),
-        "product-tools": {
-          type: "sse",
-          url: sseUrl,
-          bearerTokenEnv: "PRODUCT_TOOLS_RUN_TOKEN",
-          bearer_token_env_var: "PRODUCT_TOOLS_RUN_TOKEN",
-          headers: { Authorization: "Bearer ${PRODUCT_TOOLS_RUN_TOKEN}" },
-          timeoutMs: 30_000,
-        },
-      },
+      mcpServers: mergedServers,
     };
     writeFileSync(mcpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
   }

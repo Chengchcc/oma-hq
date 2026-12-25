@@ -84,6 +84,7 @@ export {
   type NodeWireFrame,
   parseNodeWireFrame,
   SIGNED_NODE_FRAME_TYPES,
+  type SkillSyncFile,
   SpoolBuffer,
   type SpoolChunk,
   serializeNodeWireFrame,

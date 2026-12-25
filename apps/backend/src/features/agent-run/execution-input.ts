@@ -116,9 +116,12 @@ export function buildRunInput(
   mcpBridge?: {
     readonly env?: Readonly<Record<string, string>>;
     readonly expandableVars?: readonly string[];
+    readonly remoteMcpServers?: Readonly<Record<string, Record<string, unknown>>>;
   },
   /** ADR 0088: target execution node id (omitted or "local" = local hub host). */
   nodeId?: string,
+  /** ADR 0089 D6: remote Node-local materialized skillRoots overriding Hub paths on wire. */
+  skillRootsOverride?: readonly string[],
 ): BackendRunInput {
   const inputText = input.message.text ?? "";
   // `enqueueAndAcquire` ingests the just-posted user message into the branch's
@@ -174,7 +177,10 @@ export function buildRunInput(
   } else {
     runSnapshot.systemPrompt = productContext;
   }
-  if (run.skillRoots && run.skillRoots.length > 0) runSnapshot.skillRoots = run.skillRoots;
+  const effectiveSkillRoots = skillRootsOverride ?? run.skillRoots;
+  if (effectiveSkillRoots && effectiveSkillRoots.length > 0) {
+    runSnapshot.skillRoots = effectiveSkillRoots;
+  }
   if (run.toolPolicy) runSnapshot.toolPolicy = run.toolPolicy;
   if (cliSessionRef) runSnapshot.cliSessionRef = cliSessionRef;
   if (run.permissionMode) {
@@ -204,6 +210,9 @@ export function buildRunInput(
       ? [...PRODUCT_MCP_EXPANDABLE_VARS, ...mcpBridge.expandableVars]
       : PRODUCT_MCP_EXPANDABLE_VARS,
     ...(mcpBridge?.env && Object.keys(mcpBridge.env).length > 0 ? { mcpEnv: mcpBridge.env } : {}),
+    ...(mcpBridge?.remoteMcpServers && Object.keys(mcpBridge.remoteMcpServers).length > 0
+      ? { remoteMcpServers: mcpBridge.remoteMcpServers }
+      : {}),
     consentedMcpTools: PRODUCT_CONSENTED_MCP_TOOLS,
     metadata: {
       conversationId: run.conversationId,

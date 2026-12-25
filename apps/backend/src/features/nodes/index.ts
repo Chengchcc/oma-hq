@@ -24,3 +24,8 @@ export {
 } from "./manager-hub-client.js";
 export { loadOrCreateManagerKeys, type ManagerKeyAuthority } from "./manager-keys.js";
 export { collectLocalHostMetrics, createNodeService, type NodeService } from "./service.js";
+export {
+  type CollectedSkillBundle,
+  collectSkillBundle,
+  syncSkillRootsToNode,
+} from "./skill-sync.js";

@@ -3,6 +3,7 @@ import type { McpClientManager } from "@chengchenccc/adapter-mcp";
 import type { BackendConfig } from "../config.js";
 import type { AgentService } from "../features/agent/index.js";
 import {
+  buildMcpJsonEntries,
   extractMcpSecrets,
   type McpServerEntry,
   reconcileAgentResources,
@@ -202,10 +203,13 @@ export function wireOpsAndMcp(deps: OpsAndMcpWiringDeps) {
     return ids;
   }
 
-  async function prepareMcpBridge(agentId: string) {
+  async function prepareMcpBridge(agentId: string, targetNodeId = "local") {
     const agent = await agentSvc.getById(agentId);
     const isWorker = agent.config.role === "worker";
-    const userServers: McpServerEntry[] = (await mcpSvc.listForAgent(agentId)).map((s) => ({
+    const effectiveNodeId = targetNodeId || "local";
+    const userServers: McpServerEntry[] = (
+      await mcpSvc.listForAgent(agentId, { nodeId: effectiveNodeId })
+    ).map((s) => ({
       name: s.name,
       transport: s.transport,
       url: s.url,
@@ -215,6 +219,8 @@ export function wireOpsAndMcp(deps: OpsAndMcpWiringDeps) {
       headers: s.headers ?? {},
     }));
     const extracted = extractMcpSecrets(userServers);
+    const remoteMcpServers =
+      effectiveNodeId !== "local" ? buildMcpJsonEntries(extracted.servers) : undefined;
     const workflowUrl = getWorkflowMcpUrl();
     const agentConfigUrl = getAgentConfigMcpUrl();
     const servers: McpServerEntry[] = [
@@ -255,7 +261,12 @@ export function wireOpsAndMcp(deps: OpsAndMcpWiringDeps) {
           ]
         : []),
     ];
-    return { servers, env: extracted.env, expandableVars: extracted.expandableVars };
+    return {
+      servers,
+      ...(remoteMcpServers && Object.keys(remoteMcpServers).length > 0 ? { remoteMcpServers } : {}),
+      env: extracted.env,
+      expandableVars: extracted.expandableVars,
+    };
   }
 
   async function bridgeMcpServers(agentId: string): Promise<McpServerEntry[]> {

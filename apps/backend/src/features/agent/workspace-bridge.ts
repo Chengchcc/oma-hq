@@ -216,20 +216,11 @@ export function extractMcpSecrets(servers: readonly McpServerEntry[]): Extracted
   return { servers: sanitized, env, expandableVars };
 }
 
-/** Write (or remove when empty) the workspace-level `.mcp.json` (cwd) —
- *  the ONE config all three CLIs read natively (omp: cwd mcp.json/
- *  .mcp.json; pi: pi-mcp-adapter reads cwd .mcp.json; claude: passed via
- *  --mcp-config). User servers + the product-tools server merge here. */
-export function writeMcpConfig(workspacePath: string, servers: readonly McpServerEntry[]): void {
-  const path = join(workspacePath, ".mcp.json");
-  if (servers.length === 0) {
-    try {
-      unlinkSync(path);
-    } catch {
-      /* not present */
-    }
-    return;
-  }
+/** Build the `.mcp.json` `mcpServers` map from sanitized server entries.
+ *  Shared by local `writeMcpConfig` and ADR 0089 D3 remote Node injection. */
+export function buildMcpJsonEntries(
+  servers: readonly McpServerEntry[],
+): Record<string, Record<string, unknown>> {
   const mcpServers: Record<string, Record<string, unknown>> = {};
   for (const s of servers) {
     const entry: Record<string, unknown> = { type: s.transport };
@@ -251,6 +242,24 @@ export function writeMcpConfig(workspacePath: string, servers: readonly McpServe
     }
     mcpServers[s.name] = entry;
   }
+  return mcpServers;
+}
+
+/** Write (or remove when empty) the workspace-level `.mcp.json` (cwd) —
+ *  the ONE config all three CLIs read natively (omp: cwd mcp.json/
+ *  .mcp.json; pi: pi-mcp-adapter reads cwd .mcp.json; claude: passed via
+ *  --mcp-config). User servers + the product-tools server merge here. */
+export function writeMcpConfig(workspacePath: string, servers: readonly McpServerEntry[]): void {
+  const path = join(workspacePath, ".mcp.json");
+  if (servers.length === 0) {
+    try {
+      unlinkSync(path);
+    } catch {
+      /* not present */
+    }
+    return;
+  }
+  const mcpServers = buildMcpJsonEntries(servers);
   writeFileSync(
     path,
     JSON.stringify(

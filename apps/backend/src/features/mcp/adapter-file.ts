@@ -19,6 +19,8 @@ export interface FileEntry {
   serverId: string;
   name: string;
   transport: "stdio" | "sse";
+  /** ADR 0089 D3: target execution node id (absent in legacy files -> "local"). */
+  nodeId?: string;
   command: string | null;
   args: string[];
   env: Record<string, string>;
@@ -108,6 +110,7 @@ export function fileMcpServerAdapter(dataDir: string): McpServerPort {
       serverId: e.serverId,
       name: e.name,
       transport: e.transport,
+      nodeId: e.nodeId?.trim() || "local",
       command: e.command,
       args: e.args,
       env: e.env,
@@ -124,6 +127,7 @@ export function fileMcpServerAdapter(dataDir: string): McpServerPort {
         serverId: input.serverId,
         name: input.name,
         transport: input.transport as "stdio" | "sse",
+        nodeId: input.nodeId?.trim() || "local",
         command: input.command,
         args: parseJson(input.args, [] as string[]),
         env: parseJson(input.env, {} as Record<string, string>),
@@ -151,6 +155,7 @@ export function fileMcpServerAdapter(dataDir: string): McpServerPort {
       const entry = servers[idx]!;
       const next: FileEntry = { ...entry, updatedAt: patch.updatedAt };
       if (patch.name !== undefined) next.name = patch.name;
+      if (patch.nodeId !== undefined) next.nodeId = patch.nodeId.trim() || "local";
       if (patch.command !== undefined) next.command = patch.command;
       if (patch.args !== undefined) next.args = parseJson(patch.args, [] as string[]);
       if (patch.env !== undefined) next.env = parseJson(patch.env, {} as Record<string, string>);

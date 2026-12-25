@@ -443,4 +443,98 @@ describe("NodeDaemon", () => {
       daemon.stop();
     }
   });
+
+  test("materializes signed skill.sync bundles with cache-hit skip, rejects traversal, and injects node-scoped MCP servers", async () => {
+    const root = makeTempDir();
+    const kp = generateEd25519KeyPair("mgr-skill");
+    const daemon = new NodeDaemon({
+      nodeId: "node-skill",
+      name: "Skill Node",
+      roots: [root],
+      paths: resolveNodePaths({ OMA_NODE_HOME: join(root, ".node") }),
+      managerPubKeys: [{ kid: kp.kid, pubKey: kp.pubKey }],
+    });
+
+    try {
+      // 1. First signed skill.sync writes files into skill-cache.
+      const sync1 = signNodeFrame(
+        {
+          type: "skill.sync",
+          reqId: "sk-1",
+          bundleId: "pack-a",
+          contentHash: "hash1234",
+          files: [
+            { relativePath: "demo/SKILL.md", content: "# Demo Skill\n", encoding: "utf8" },
+            { relativePath: "demo/refs/guide.txt", content: "guide body", encoding: "utf8" },
+          ],
+        },
+        { nodeId: "node-skill", keyPair: kp },
+      );
+      const res1: NodeWireFrame[] = [];
+      daemon.handleFrame(sync1, (f) => res1.push(f));
+      const syncRes1 = res1.find((f) => f.type === "skill.sync_res");
+      expect(syncRes1?.type).toBe("skill.sync_res");
+      if (syncRes1?.type === "skill.sync_res") {
+        expect(syncRes1.skipped).toBe(false);
+        expect(syncRes1.rootPath).toBeTruthy();
+        expect(await Bun.file(join(syncRes1.rootPath!, "demo", "SKILL.md")).text()).toBe(
+          "# Demo Skill\n",
+        );
+      }
+
+      // 2. Second signed skill.sync with same hash hits cache (skipped: true).
+      const sync2 = signNodeFrame(
+        {
+          type: "skill.sync",
+          reqId: "sk-2",
+          bundleId: "pack-a",
+          contentHash: "hash1234",
+          files: [{ relativePath: "demo/SKILL.md", content: "# Demo Skill\n", encoding: "utf8" }],
+        },
+        { nodeId: "node-skill", keyPair: kp },
+      );
+      const res2: NodeWireFrame[] = [];
+      daemon.handleFrame(sync2, (f) => res2.push(f));
+      const syncRes2 = res2.find((f) => f.type === "skill.sync_res");
+      expect(syncRes2?.type).toBe("skill.sync_res");
+      if (syncRes2?.type === "skill.sync_res") {
+        expect(syncRes2.skipped).toBe(true);
+      }
+
+      // 3. Path traversal is rejected.
+      const badSync = signNodeFrame(
+        {
+          type: "skill.sync",
+          reqId: "sk-bad",
+          bundleId: "pack-bad",
+          contentHash: "hash9999",
+          files: [{ relativePath: "../../etc/evil", content: "x", encoding: "utf8" }],
+        },
+        { nodeId: "node-skill", keyPair: kp },
+      );
+      const resBad: NodeWireFrame[] = [];
+      daemon.handleFrame(badSync, (f) => resBad.push(f));
+      const syncResBad = resBad.find((f) => f.type === "skill.sync_res");
+      expect(syncResBad?.type).toBe("skill.sync_res");
+      if (syncResBad?.type === "skill.sync_res") {
+        expect(syncResBad.error).toContain("Unsafe skill relative path");
+      }
+
+      // 4. Node-scoped mcpServers merge alongside product-tools in <cwd>/.mcp.json.
+      daemon.injectRemoteMcpConfig(root, "http://127.0.0.1:45555/sse", {
+        "local-db": { type: "stdio", command: "npx", args: ["-y", "local-db-mcp"] },
+      });
+      const mcpJson = JSON.parse(await Bun.file(join(root, ".mcp.json")).text()) as {
+        mcpServers: Record<string, { type: string; command?: string; url?: string }>;
+      };
+      expect(mcpJson.mcpServers["local-db"]).toEqual({
+        type: "stdio",
+        command: "npx",
+        args: ["-y", "local-db-mcp"],
+      });
+      expect(mcpJson.mcpServers["product-tools"]?.url).toBe("http://127.0.0.1:45555/sse");
+    } finally {
+      daemon.stop();
+    }
+  });
 });

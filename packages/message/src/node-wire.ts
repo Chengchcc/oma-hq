@@ -5,7 +5,7 @@ export const NODE_DEFAULT_HEARTBEAT_MS = 15_000;
 export const NODE_DEFAULT_PONG_TIMEOUT_MS = 30_000;
 export const NODE_DEFAULT_METRICS_MS = 15_000;
 
-export const NODE_CAPABILITIES = ["acp", "pty", "sysmon", "mcp_tunnel"] as const;
+export const NODE_CAPABILITIES = ["acp", "pty", "sysmon", "mcp_tunnel", "skill_sync"] as const;
 export type NodeCapability = (typeof NODE_CAPABILITIES)[number];
 
 export type NodeHostKind = "local" | "remote";
@@ -70,8 +70,20 @@ export interface NodeCommandSignature {
   sig: string;
 }
 
+export interface SkillSyncFile {
+  /** POSIX relative path inside the synced skill bundle root. */
+  relativePath: string;
+  content: string;
+  encoding?: "utf8" | "base64";
+}
+
 /** High-risk Node frames that require Manager Ed25519 signature when managerPubKeys are configured (ADR 0090 D2). */
-export const SIGNED_NODE_FRAME_TYPES = new Set(["acp.spawn", "pty.open", "git.inspect"] as const);
+export const SIGNED_NODE_FRAME_TYPES = new Set([
+  "acp.spawn",
+  "pty.open",
+  "git.inspect",
+  "skill.sync",
+] as const);
 
 export interface NodePtySessionSummary {
   sessionId: string;
@@ -126,6 +138,8 @@ export type NodeWireFrame =
       label?: string;
       /** Optional product-tools manifest synced to `<cwd>/.oma/product-tools.json` for remote oma runs. */
       productToolsManifest?: unknown[];
+      /** ADR 0089 D3: optional node-scoped MCP servers (stdio/sse) materialized into `<cwd>/.mcp.json`. */
+      mcpServers?: Record<string, Record<string, unknown>>;
       /** ADR 0090 D2: optional Manager Ed25519 signature verified end-to-end by the Node. */
       sig?: NodeCommandSignature;
     }
@@ -169,6 +183,27 @@ export type NodeWireFrame =
   | { type: "pty.list"; reqId: string }
   | { type: "pty.list_res"; reqId: string; sessions: NodePtySessionSummary[] }
   | { type: "git.inspect"; reqId: string; cwd: string; sig?: NodeCommandSignature }
+  | {
+      type: "skill.sync";
+      reqId: string;
+      bundleId: string;
+      contentHash: string;
+      files: SkillSyncFile[];
+      /** Default true: clear staging directory before writing. Set false for subsequent chunks. */
+      reset?: boolean;
+      /** Default true: write `.sync-complete` marker. Set false for non-final chunks. */
+      commit?: boolean;
+      /** ADR 0090 D2: optional Manager Ed25519 signature verified end-to-end by the Node. */
+      sig?: NodeCommandSignature;
+    }
+  | {
+      type: "skill.sync_res";
+      reqId: string;
+      bundleId: string;
+      rootPath?: string;
+      skipped?: boolean;
+      error?: string;
+    }
   | {
       type: "git.inspect_res";
       reqId: string;
@@ -241,6 +276,8 @@ const VALID_FRAME_TYPES = new Set<NodeWireFrame["type"]>([
   "pty.list_res",
   "git.inspect",
   "git.inspect_res",
+  "skill.sync",
+  "skill.sync_res",
   "mcp.http_req",
   "mcp.http_res",
   "mcp.http_chunk",

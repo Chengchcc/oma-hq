@@ -55,7 +55,11 @@ import {
   renderRecentFeedbackBlock,
 } from "../features/evals/index.js";
 import type { McpRuntimeStatusStore } from "../features/mcp/index.js";
-import type { NodeGateway, NodeService } from "../features/nodes/index.js";
+import {
+  type NodeGateway,
+  type NodeService,
+  syncSkillRootsToNode,
+} from "../features/nodes/index.js";
 import {
   createProductToolsDispatch,
   frameResultInput,
@@ -710,8 +714,12 @@ export interface AgentRunExecutionWiringDeps {
   memoryRecall: ReturnType<typeof createMemoryRecall>;
   chatWriter: ReturnType<typeof createAhpChatWriter>;
   mcpRuntimeStatus: McpRuntimeStatusStore;
-  prepareMcpBridge: (agentId: string) => Promise<{
+  prepareMcpBridge: (
+    agentId: string,
+    targetNodeId?: string,
+  ) => Promise<{
     servers: McpServerEntry[];
+    remoteMcpServers?: Record<string, Record<string, unknown>>;
     env: Record<string, string>;
     expandableVars: string[];
   }>;
@@ -928,6 +936,7 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
             cwd: remoteCwd,
             env: targetNodeId !== "local" ? { ...cmd.env, OMA_MCP_TUNNEL: "1" } : cmd.env,
             ...(targetNodeId !== "local" ? { productToolsManifest: productToolsManifest() } : {}),
+            ...(targetNodeId !== "local" && cmd.mcpServers ? { mcpServers: cmd.mcpServers } : {}),
           });
         }
         return localSpawn(cmd);
@@ -1065,16 +1074,28 @@ export async function wireAgentRunExecution(deps: AgentRunExecutionWiringDeps) {
     productToolsEntrypoint: config.productToolsMcpUrl
       ? `sse:${sseUrlEndpoint(config.productToolsMcpUrl)}`
       : "stdio:/nonexistent",
-    rewriteWorkspaceBridge: async (agentId, root) => {
-      const prepared = await prepareMcpBridge(agentId);
+    rewriteWorkspaceBridge: async (agentId, root, nodeId) => {
+      const targetNodeId = nodeId || "local";
+      const prepared = await prepareMcpBridge(agentId, targetNodeId);
       // Remote node roots (e.g. /Users/.../code on macOS) do not exist on Hub;
-      // NodeDaemon injects .mcp.json & .oma/product-tools.json on the target machine.
-      if (existsSync(root)) {
+      // NodeDaemon injects .mcp.json (product-tools + node-scoped servers) &
+      // .oma/product-tools.json on the target machine.
+      if (targetNodeId === "local" && existsSync(root)) {
         writeMcpConfig(root, prepared.servers);
         writeProductToolsManifest(root, productToolsManifest());
       }
-      return { env: prepared.env, expandableVars: prepared.expandableVars };
+      return {
+        env: prepared.env,
+        expandableVars: prepared.expandableVars,
+        ...(prepared.remoteMcpServers ? { remoteMcpServers: prepared.remoteMcpServers } : {}),
+      };
     },
+    ...(nodeGateway
+      ? {
+          syncRemoteSkillRoots: (nodeId, skillRoots) =>
+            syncSkillRootsToNode(nodeGateway, nodeId, skillRoots),
+        }
+      : {}),
     onRunCommitted,
     // ADR 0072/0076 delivery gate: append verification status to front-desk output.
     deliveryNote: async (run) => {

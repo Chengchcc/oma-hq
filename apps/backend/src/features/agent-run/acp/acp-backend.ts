@@ -383,7 +383,15 @@ export class AcpBackend implements AgentBackend<"acp"> {
     };
     let transport: AcpTransport;
     try {
-      transport = this.spawnImpl({ argv, cwd: input.workspace.root, env, nodeId: input.nodeId });
+      transport = this.spawnImpl({
+        argv,
+        cwd: input.workspace.root,
+        env,
+        nodeId: input.nodeId,
+        ...(input.remoteMcpServers && Object.keys(input.remoteMcpServers).length > 0
+          ? { mcpServers: input.remoteMcpServers }
+          : {}),
+      });
     } catch (err) {
       throw new AcpBackendError(
         "spawn_failed",
