@@ -124,6 +124,7 @@ export interface FeatureRoutesWiringDeps {
     sessionId: string;
     ttlMs?: number;
   }) => string;
+  verifyPtyTicket?: (ticket: string, terminalId: string) => boolean;
 }
 
 /** Assemble the HTTP/WS FeatureSet mounted by Elysia in `createApp()`. */
@@ -175,6 +176,7 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
     nodeSvc,
     nodeGateway,
     signPtyTicket,
+    verifyPtyTicket,
   } = deps;
 
   return {
@@ -302,6 +304,8 @@ export function wireFeatureSet(deps: FeatureRoutesWiringDeps): FeatureSet {
         if (nodeId === "local") return "Local Hub";
         return nodeSvc.getNode(nodeId)?.name ?? nodeId;
       },
+      signPtyTicket,
+      verifyPtyTicket,
       inspectTerminalGit: async (info) => {
         if (info.nodeId !== "local") {
           return nodeGateway.inspectRemoteGit(info.nodeId, info.cwd);

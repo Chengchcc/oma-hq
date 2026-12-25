@@ -1,11 +1,14 @@
 "use client";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Send } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { fmtBytes } from "@/components/ops/format";
 import { Note } from "@/components/ops/kit";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
@@ -16,7 +19,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { EntityLink } from "@/components/ui/entity-link";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { RoleAvatar, roleKindOf } from "@/components/ui/role-avatar";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useAgentList } from "@/features/agents/hooks";
 import {
   artifactKind,
@@ -25,7 +37,9 @@ import {
   parseDiff,
 } from "@/features/artifacts/artifact-view";
 import { useArtifactContent, useDeleteArtifact } from "@/features/artifacts/hooks";
-import type { ArtifactMeta } from "@/lib/api";
+import { artifactDeliveriesQuery } from "@/features/artifacts/queries";
+import { nodesQuery } from "@/features/nodes/queries";
+import { type ArtifactMeta, api } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { ArtifactPreview, downloadArtifact, storedEncoding } from "./ArtifactPreview";
@@ -245,6 +259,11 @@ function ArtifactSidebar({ artifact }: { artifact: ArtifactMeta }) {
           <span className="text-(--mute)">{t("Not recorded")}</span>
         )}
       </SideRow>
+      {artifact.nodeId && artifact.nodeId !== "local" && (
+        <SideRow name={t("Machine")}>
+          <span className="font-mono text-(--ink)">{artifact.nodeId}</span>
+        </SideRow>
+      )}
       <SideRow name={t("Evidence")}>
         <span className="text-(--warn)">{t("Not available")}</span>
         <Note className="mt-1">
@@ -308,8 +327,186 @@ export function ArtifactDetail({
   );
 }
 
+/** Explicit ADR 0089 Phase C cross-node artifact delivery dialog + recent audit log. */
+function DeliverArtifactDialog({
+  artifact,
+  open,
+  onClose,
+}: {
+  artifact: ArtifactMeta | null;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const nodesList = useQuery({ ...nodesQuery(), enabled: open });
+  const deliveriesQuery = useQuery({
+    ...artifactDeliveriesQuery(artifact?.url, 5),
+    enabled: open && artifact !== null,
+  });
+
+  const nodes = useMemo(() => nodesList.data?.nodes ?? [], [nodesList.data?.nodes]);
+  const [toNode, setToNode] = useState("local");
+  const [destPath, setDestPath] = useState("");
+  const [force, setForce] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const artifactUrl = artifact?.url ?? null;
+  const artifactFilename = artifact?.filename ?? "";
+
+  useEffect(() => {
+    if (!open || artifactUrl === null) return;
+    const defaultNode =
+      nodes.find((n) => n.nodeId !== "local" && n.status === "online") ?? nodes[0];
+    const pickedId = defaultNode?.nodeId ?? "local";
+    setToNode(pickedId);
+    const firstRoot = defaultNode?.roots?.[0]?.replace(/:(ro|rw)$/, "") ?? "";
+    setDestPath(firstRoot ? `${firstRoot.replace(/\/+$/, "")}/${artifactFilename}` : "");
+    setForce(false);
+  }, [open, artifactUrl, artifactFilename, nodes]);
+
+  const selectedLabel = (() => {
+    if (toNode === "local") return t("Local Hub (this host)");
+    const matched = nodes.find((n) => n.nodeId === toNode);
+    return matched ? `${matched.name} (${matched.status})` : toNode;
+  })();
+
+  function handleNodeChange(nextId: string | null) {
+    const id = nextId ?? "local";
+    setToNode(id);
+    if (artifact) {
+      const matched = nodes.find((n) => n.nodeId === id);
+      const root = matched?.roots?.[0]?.replace(/:(ro|rw)$/, "") ?? "";
+      if (root) setDestPath(`${root.replace(/\/+$/, "")}/${artifact.filename}`);
+    }
+  }
+
+  async function submit(): Promise<void> {
+    if (!artifact || !destPath.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      const rec = await api.deliverArtifact({
+        artifactUrl: artifact.url,
+        toNode,
+        destPath: destPath.trim(),
+        force,
+      });
+      if (rec.reused) {
+        toast.success(t("Already delivered (reused matching SHA-256)"));
+      } else {
+        toast.success(
+          t("Delivered {bytes} to {node}", { bytes: fmtBytes(rec.bytes), node: rec.targetNode }),
+        );
+      }
+      void qc.invalidateQueries({
+        queryKey: artifactDeliveriesQuery(artifact.url, 5).queryKey,
+      });
+    } catch (error) {
+      toast.error(t("Delivery failed: {reason}", { reason: reasonOf(error) }));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const deliveries = deliveriesQuery.data?.deliveries ?? [];
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{t("Deliver to machine")}</DialogTitle>
+          <DialogDescription>
+            {t("Copy this artifact explicitly to a writable directory on a target machine.")}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label className="text-xs text-(--mute)">{t("Target machine")}</Label>
+            <Select value={toNode} onValueChange={handleNodeChange}>
+              <SelectTrigger className="w-full" aria-label={t("Target machine")}>
+                <SelectValue render={() => selectedLabel} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="local">{t("Local Hub (this host)")}</SelectItem>
+                {nodes
+                  .filter((n) => n.nodeId !== "local")
+                  .map((n) => (
+                    <SelectItem key={n.nodeId} value={n.nodeId}>
+                      {n.name} ({n.status})
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="artifact-deliver-dest" className="text-xs text-(--mute)">
+              {t("Destination path")}
+            </Label>
+            <Input
+              id="artifact-deliver-dest"
+              className="font-mono text-xs"
+              value={destPath}
+              onChange={(e) => setDestPath(e.target.value)}
+              placeholder="/path/inside/allowed-rw-root/file.txt"
+            />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-(--body)">
+            <Checkbox checked={force} onCheckedChange={(v) => setForce(v === true)} />
+            <span>{t("Overwrite if a different file exists")}</span>
+          </label>
+          <div className="border-t border-(--hairline) pt-3">
+            <p className="mb-1.5 text-[11px] font-medium text-(--mute)">{t("Recent deliveries")}</p>
+            {deliveries.length === 0 ? (
+              <p className="text-[11px] text-(--faint)">
+                {t("No deliveries recorded for this artifact yet.")}
+              </p>
+            ) : (
+              <ul className="space-y-1 text-[11px]">
+                {deliveries.map((d) => (
+                  <li
+                    key={d.id}
+                    className="flex items-center justify-between gap-2 rounded border border-(--hairline) bg-(--canvas-soft) px-2.5 py-1.5 font-mono"
+                  >
+                    <span className="truncate text-(--ink)">
+                      {d.targetNode}:{d.destPath}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 text-[10px]",
+                        d.status === "completed"
+                          ? "text-(--primary)"
+                          : d.status === "failed"
+                            ? "text-(--err)"
+                            : "text-(--mute)",
+                      )}
+                    >
+                      {d.status} · {fmtBytes(d.bytes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>
+            {t("Cancel")}
+          </Button>
+          <Button size="sm" disabled={!destPath.trim() || submitting} onClick={() => void submit()}>
+            {submitting ? t("Delivering…") : t("Deliver")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** The gallery's detail: a wide dialog over the page. Its actions only read
- *  (download) or act on the file itself (delete, after a confirm). */
+ *  (download), explicitly deliver to a machine, or delete (after a confirm). */
 export function ArtifactDetailDialog({
   artifact,
   onClose,
@@ -318,6 +515,7 @@ export function ArtifactDetailDialog({
   onClose: () => void;
 }) {
   const [view, setView] = useState<ArtifactView>("document");
+  const [deliverOpen, setDeliverOpen] = useState(false);
   const { confirm, dialog: confirmDialog } = useConfirm();
   const remove = useDeleteArtifact();
   const isChange = artifact !== null && artifactKind(artifact) === "change";
@@ -346,6 +544,7 @@ export function ArtifactDetailDialog({
         onOpenChange={(next) => {
           if (next) return;
           setView("document");
+          setDeliverOpen(false);
           onClose();
         }}
       >
@@ -379,6 +578,10 @@ export function ArtifactDetailDialog({
                 >
                   {t("Delete")}
                 </Button>
+                <Button variant="outline" size="sm" onClick={() => setDeliverOpen(true)}>
+                  <Send className="size-3.5" />
+                  {t("Deliver to machine")}
+                </Button>
                 <Button variant="outline" size="sm" onClick={() => void downloadArtifact(artifact)}>
                   {t("Download")}
                 </Button>
@@ -392,6 +595,11 @@ export function ArtifactDetailDialog({
           )}
         </DialogContent>
       </Dialog>
+      <DeliverArtifactDialog
+        artifact={artifact}
+        open={deliverOpen}
+        onClose={() => setDeliverOpen(false)}
+      />
       {confirmDialog}
     </>
   );

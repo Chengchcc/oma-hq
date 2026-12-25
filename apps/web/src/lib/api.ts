@@ -522,6 +522,8 @@ export const api = {
     repoUrl?: string;
     defaultBranch?: string;
     deliveryMode?: "branch" | "trunk";
+    nodeId?: string;
+    localPath?: string;
   }) => unwrap(client.api.projects.post(body)),
   updateProject: (
     id: string,
@@ -530,6 +532,8 @@ export const api = {
       repoUrl?: string | null;
       defaultBranch?: string | null;
       deliveryMode?: "branch" | "trunk";
+      nodeId?: string;
+      localPath?: string | null;
     },
   ) => unwrap(client.api.projects({ id }).patch(body)),
   deleteProject: (id: string) => unwrap(client.api.projects({ id }).delete()),
@@ -548,7 +552,8 @@ export const api = {
     unwrap(client.api.coding.terminals({ id }).launch.post(harness ? { harness } : {})),
   launchOmaInTerminal: (id: string) =>
     unwrap(client.api.coding.terminals({ id })["launch-oma"].post()),
-  codingWsTicket: () => unwrap(client.api.coding["ws-ticket"].post()),
+  codingWsTicket: (terminalId?: string) =>
+    unwrap(client.api.coding["ws-ticket"].post(terminalId ? { terminalId } : undefined)),
   codingTerminalDiff: (id: string) => unwrap(client.api.coding.terminals({ id }).diff.get()),
   // Skill packs
   listSkillPacks: () => unwrap(client.api["skill-packs"].get()),
@@ -914,6 +919,7 @@ export const api = {
     requirementId?: string;
     conversationId?: string;
     projectId?: string;
+    nodeId?: string;
   }) => unwrap(client.api["workflow-executions"].post(body)),
   /** Every still-pending proposal (ADR 0040 inbox), optionally of one kind. */
   listPendingProposals: (kind?: ProposalKindName) =>
@@ -1007,6 +1013,42 @@ export const api = {
     const body = (await r.json()) as { artifact: ArtifactMeta };
     return body.artifact;
   },
+  deliverArtifact: async (body: {
+    artifactUrl: string;
+    toNode: string;
+    destPath: string;
+    force?: boolean;
+    actor?: string;
+  }) => {
+    const r = await fetch("/api/bff/api/artifacts/deliver", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = (await r.json().catch(() => ({}))) as {
+      delivery?: ResourceDeliveryRow;
+      error?: string;
+    };
+    if (!r.ok || !data.delivery) {
+      throw new Error(data.error || `deliver artifact failed: ${r.status}`);
+    }
+    return data.delivery;
+  },
+  listArtifactDeliveries: async (filter?: {
+    resource?: string;
+    targetNode?: string;
+    limit?: number;
+  }) => {
+    const params = new URLSearchParams();
+    if (filter?.resource) params.set("resource", filter.resource);
+    if (filter?.targetNode) params.set("targetNode", filter.targetNode);
+    if (filter?.limit !== undefined) params.set("limit", String(filter.limit));
+    const qs = params.toString();
+    const r = await fetch(`/api/bff/api/artifacts/deliveries${qs ? `?${qs}` : ""}`);
+    if (!r.ok) throw new Error(`list artifact deliveries failed: ${r.status}`);
+    return (await r.json()) as { deliveries: ResourceDeliveryRow[] };
+  },
   uploadArtifact: async (body: {
     folder: string;
     filename: string;
@@ -1080,6 +1122,9 @@ export type ArtifactMeta = {
   mimeType: string;
   encoding: "utf8" | "base64";
   updatedAt: number;
+  sha256?: string;
+  nodeId?: string;
+  nodePath?: string;
   source?: {
     runId?: string;
     conversationId?: string;
@@ -1089,4 +1134,20 @@ export type ArtifactMeta = {
     projectId?: string;
   };
   labels?: EntityLabels;
+};
+
+export type ResourceDeliveryRow = {
+  id: string;
+  resource: string;
+  sourceNode: string;
+  targetNode: string;
+  destPath: string;
+  status: "pending" | "completed" | "failed";
+  bytes: number;
+  sha256: string | null;
+  actor: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  reused?: boolean;
 };

@@ -68,4 +68,17 @@ export const artifactsZh: Record<string, string> = {
   "The comment was not sent: {reason}": "评论没有发出：{reason}",
   "+{count} more lines are not shown": "还有 {count} 行未显示",
   "truncated (256K cap)": "已截断（上限 256K）",
+  "Deliver to machine": "投递到机器",
+  "Copy this artifact explicitly to a writable directory on a target machine.":
+    "将此产物显式投递到目标机器的允许可写目录。",
+  "Target machine": "目标机器",
+  "Destination path": "目标文件路径",
+  "Overwrite if a different file exists": "目标已有不同内容时覆盖",
+  "Delivering…": "投递中……",
+  Deliver: "开始投递",
+  "Delivered {bytes} to {node}": "已投递 {bytes} 到 {node}",
+  "Already delivered (reused matching SHA-256)": "已投递过相同内容（复用 SHA-256 幂等记录）",
+  "Delivery failed: {reason}": "投递失败：{reason}",
+  "Recent deliveries": "最近投递记录",
+  "No deliveries recorded for this artifact yet.": "此产物暂无跨机投递记录。",
 };

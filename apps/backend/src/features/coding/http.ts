@@ -81,6 +81,16 @@ export interface CodingRoutesDeps {
     truncated?: boolean;
     error?: string;
   }>;
+  /** ADR 0090 D3: sign short-lived Ed25519 PTY splice tickets usable by both
+   *  standalone Zero-DB Hub and embedded backend `/ws/coding/:id`. */
+  signPtyTicket?: (opts: {
+    terminalId: string;
+    nodeId: string;
+    sessionId: string;
+    ttlMs?: number;
+  }) => string;
+  /** ADR 0090 D3: verify Ed25519 PTY ticket on embedded `/ws/coding/:id`. */
+  verifyPtyTicket?: (ticket: string, terminalId: string) => boolean;
 }
 
 interface WsIn {
@@ -358,13 +368,49 @@ export function codingRoutes(deps: CodingRoutesDeps) {
         );
       }
     })
-    .post("/api/coding/ws-ticket", () => ({ ticket: tickets.mint(), wsBase }))
+    .post("/api/coding/terminals/:id/ticket", ({ params: { id } }) => {
+      const info = registry.get(id);
+      if (!info) return Response.json({ error: "terminal not found" }, { status: 404 });
+      const ticket = deps.signPtyTicket
+        ? deps.signPtyTicket({
+            terminalId: id,
+            nodeId: info.nodeId,
+            sessionId: id,
+          })
+        : tickets.mint();
+      return { ticket, wsBase, nodeId: info.nodeId, expiresInMs: 60_000 };
+    })
+    .post(
+      "/api/coding/ws-ticket",
+      ({ body }) => {
+        const terminalId = body?.terminalId?.trim();
+        if (terminalId && deps.signPtyTicket) {
+          const info = registry.get(terminalId);
+          return {
+            ticket: deps.signPtyTicket({
+              terminalId,
+              nodeId: info?.nodeId ?? "local",
+              sessionId: terminalId,
+            }),
+            wsBase,
+          };
+        }
+        return { ticket: tickets.mint(), wsBase };
+      },
+      {
+        body: t.Optional(t.Object({ terminalId: t.Optional(t.String()) })),
+      },
+    )
     .ws("/ws/coding/:id", {
       open(ws) {
         const st = stateOf(ws);
         const id = ws.data.params.id;
         const ticket = ws.data.query.ticket;
-        if (!ticket || !tickets.consume(ticket)) {
+        const valid =
+          Boolean(ticket) &&
+          ((deps.verifyPtyTicket ? deps.verifyPtyTicket(ticket!, id) : false) ||
+            tickets.consume(ticket!));
+        if (!valid) {
           st.authed = false;
           ws.close(4001, "invalid ticket");
           return;

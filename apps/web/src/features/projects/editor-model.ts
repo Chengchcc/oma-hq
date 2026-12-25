@@ -11,12 +11,21 @@ export const projectFormSchema = z.object({
   repoUrl: z.string().trim().optional().default(""),
   defaultBranch: z.string().trim().optional().default(""),
   deliveryMode: z.enum(PROJECT_DELIVERY_MODES).default("branch"),
+  nodeId: z.string().trim().optional().default("local"),
+  localPath: z.string().trim().optional().default(""),
 });
 
 export type ProjectFormValues = z.infer<typeof projectFormSchema>;
 
 /** The fields a project proposal can carry, in form order. */
-export const PROJECT_FIELD_KEYS = ["name", "repoUrl", "defaultBranch", "deliveryMode"] as const;
+export const PROJECT_FIELD_KEYS = [
+  "name",
+  "repoUrl",
+  "defaultBranch",
+  "deliveryMode",
+  "nodeId",
+  "localPath",
+] as const;
 export type ProjectFieldKey = (typeof PROJECT_FIELD_KEYS)[number];
 
 /** The values a proposal names. A field it does not name is absent, and stays as it is. */
@@ -27,6 +36,8 @@ export const PROJECT_FIELD_LABELS: Record<ProjectFieldKey, string> = {
   repoUrl: "Repository URL",
   defaultBranch: "Default branch",
   deliveryMode: "Delivery mode",
+  nodeId: "Execution machine",
+  localPath: "Local path",
 };
 
 export function projectFormValuesOf(
@@ -35,15 +46,26 @@ export function projectFormValuesOf(
     repoUrl?: string | null;
     defaultBranch?: string | null;
     deliveryMode?: string | null;
+    nodeId?: string | null;
+    localPath?: string | null;
   } | null,
 ): ProjectFormValues {
   if (project === null) {
-    return { name: "", repoUrl: "", defaultBranch: "", deliveryMode: "branch" };
+    return {
+      name: "",
+      repoUrl: "",
+      defaultBranch: "",
+      deliveryMode: "branch",
+      nodeId: "local",
+      localPath: "",
+    };
   }
   const repoUrl = project.repoUrl ?? "";
   const branch = project.defaultBranch ?? "";
   const deliveryMode: ProjectDeliveryMode = project.deliveryMode === "trunk" ? "trunk" : "branch";
-  return { name: project.name, repoUrl, defaultBranch: branch, deliveryMode };
+  const nodeId = project.nodeId?.trim() || "local";
+  const localPath = project.localPath ?? "";
+  return { name: project.name, repoUrl, defaultBranch: branch, deliveryMode, nodeId, localPath };
 }
 
 /** A suggestion the PA filed for this form, and the form as it looked when the suggestion
@@ -94,7 +116,9 @@ export function withSuggestion(
       : suggestion.values.deliveryMode === "branch"
         ? "branch"
         : form.deliveryMode;
-  return { name, repoUrl, defaultBranch, deliveryMode };
+  const nodeId = suggestion.values.nodeId ?? form.nodeId;
+  const localPath = suggestion.values.localPath ?? form.localPath;
+  return { name, repoUrl, defaultBranch, deliveryMode, nodeId, localPath };
 }
 
 export function sameValues(a: ProjectFormValues, b: ProjectFormValues): boolean {
@@ -102,7 +126,9 @@ export function sameValues(a: ProjectFormValues, b: ProjectFormValues): boolean 
     a.name === b.name &&
     a.repoUrl === b.repoUrl &&
     a.defaultBranch === b.defaultBranch &&
-    a.deliveryMode === b.deliveryMode
+    a.deliveryMode === b.deliveryMode &&
+    a.nodeId === b.nodeId &&
+    a.localPath === b.localPath
   );
 }
 
@@ -120,5 +146,7 @@ export function reviewedPayload(form: ProjectFormValues): Record<string, string>
     repoUrl: form.repoUrl,
     defaultBranch: form.defaultBranch,
     deliveryMode: form.deliveryMode,
+    nodeId: form.nodeId,
+    localPath: form.localPath,
   };
 }

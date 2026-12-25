@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { Message } from "@chengchenccc/message";
+import { verifyHubTicket } from "@chengchenccc/message/node";
 import type { FeatureSet } from "../app.js";
 import { createAgentSvc } from "../features/agent/agent-compose.js";
 import { createAgentIdentityStore } from "../features/agent/agent-identity.js";
@@ -793,6 +794,12 @@ export async function installFeatures(services: BackendServices): Promise<Instal
     nodeSvc,
     nodeGateway,
     signPtyTicket: (opts) => managerKeys.signPtyTicket(opts),
+    verifyPtyTicket: (token, terminalId) => {
+      const res = verifyHubTicket(token, managerKeys.publicKeys());
+      if (!res.ok || res.payload.kind !== "pty") return false;
+      if (res.payload.terminalId && res.payload.terminalId !== terminalId) return false;
+      return true;
+    },
   });
 
   await seedDefaultTeamAndWorkflows({ config, agentSvc, codingAgentCatalog });

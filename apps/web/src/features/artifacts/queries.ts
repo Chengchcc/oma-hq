@@ -32,3 +32,10 @@ export function artifactContentQuery(url: string, updatedAt: number) {
     staleTime: 5 * 60_000,
   });
 }
+
+export function artifactDeliveriesQuery(resource?: string, limit = 5) {
+  return queryOptions({
+    queryKey: [...artifactKeys.all, "deliveries", resource ?? "", limit] as const,
+    queryFn: () => api.listArtifactDeliveries({ resource, limit }),
+  });
+}

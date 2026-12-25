@@ -15,6 +15,8 @@ const form = {
   repoUrl: "https://example.invalid/a.git",
   defaultBranch: "main",
   deliveryMode: "branch" as const,
+  nodeId: "local",
+  localPath: "",
 };
 
 function proposal(id: string, payload: unknown): PendingProposalRow {
@@ -36,23 +38,36 @@ describe("project editor model", () => {
         repoUrl: null,
         defaultBranch: "dev",
         deliveryMode: "trunk",
+        nodeId: "node_mac",
+        localPath: "/Users/me/repo",
       }),
     ).toEqual({
       name: "a",
       repoUrl: "",
       defaultBranch: "dev",
       deliveryMode: "trunk",
+      nodeId: "node_mac",
+      localPath: "/Users/me/repo",
     });
     expect(projectFormValuesOf(null)).toEqual({
       name: "",
       repoUrl: "",
       defaultBranch: "",
       deliveryMode: "branch",
+      nodeId: "local",
+      localPath: "",
     });
   });
 
   test("a project needs a name", () => {
-    const empty = { name: "   ", repoUrl: "", defaultBranch: "", deliveryMode: "branch" as const };
+    const empty = {
+      name: "   ",
+      repoUrl: "",
+      defaultBranch: "",
+      deliveryMode: "branch" as const,
+      nodeId: "local",
+      localPath: "",
+    };
     expect(projectFormSchema.safeParse(empty).success).toBe(false);
     expect(projectFormSchema.safeParse(form).success).toBe(true);
   });

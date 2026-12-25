@@ -85,6 +85,8 @@ export function ProjectEditorSheet({
     form.setValue("repoUrl", next.repoUrl, { shouldDirty: true, shouldValidate: true });
     form.setValue("defaultBranch", next.defaultBranch, { shouldDirty: true, shouldValidate: true });
     form.setValue("deliveryMode", next.deliveryMode, { shouldDirty: true, shouldValidate: true });
+    form.setValue("nodeId", next.nodeId, { shouldDirty: true, shouldValidate: true });
+    form.setValue("localPath", next.localPath, { shouldDirty: true, shouldValidate: true });
     setAppliedId(suggestion.proposalId);
   }
 

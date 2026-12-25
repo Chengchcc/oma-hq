@@ -60,6 +60,10 @@ interface LiveManagerConn {
   epoch: number;
   socket: RawSocketLike;
   connectedAt: number;
+  lastPingSeq: number;
+  lastPingSentAt: number | null;
+  lastPongAt: number;
+  heartbeatTimer: ReturnType<typeof setInterval> | null;
 }
 
 interface PendingManagerAuth {
@@ -366,6 +370,10 @@ export class HubServer {
     this.spliceByWriteKey.clear();
 
     if (this.manager) {
+      if (this.manager.heartbeatTimer) {
+        clearInterval(this.manager.heartbeatTimer);
+        this.manager.heartbeatTimer = null;
+      }
       try {
         this.manager.socket.close(1001, "hub shutting down");
       } catch {
@@ -747,19 +755,30 @@ export class HubServer {
 
       // Replace previous Manager connection if any.
       if (this.manager && this.manager.id !== connId) {
+        if (this.manager.heartbeatTimer) {
+          clearInterval(this.manager.heartbeatTimer);
+          this.manager.heartbeatTimer = null;
+        }
         try {
           this.manager.socket.close(4000, "replaced by newer manager");
         } catch {
           // ignore
         }
       }
-      this.manager = {
+      const now = Date.now();
+      const liveManager: LiveManagerConn = {
         id: connId,
         managerId: frame.managerId,
         epoch: frame.epoch,
         socket: pending.socket,
-        connectedAt: Date.now(),
+        connectedAt: now,
+        lastPingSeq: 0,
+        lastPingSentAt: null,
+        lastPongAt: now,
+        heartbeatTimer: null,
       };
+      this.manager = liveManager;
+      this.startManagerHeartbeat(liveManager);
 
       // Send current online snapshots so Manager can reconcile without killing Nodes or PTYs.
       const onlineNodes: NodeOnlineSnapshot[] = [];
@@ -814,6 +833,12 @@ export class HubServer {
     if (!this.manager || this.manager.id !== connId) return;
 
     switch (frame.type) {
+      case "mgr.pong": {
+        if (this.manager.lastPingSentAt !== null && frame.seq === this.manager.lastPingSeq) {
+          this.manager.lastPongAt = Date.now();
+        }
+        return;
+      }
       case "mgr.node_auth_res": {
         const auth = this.pendingNodeAuths.get(frame.reqId);
         if (!auth) return;
@@ -1068,6 +1093,33 @@ export class HubServer {
     });
   }
 
+  private startManagerHeartbeat(conn: LiveManagerConn): void {
+    if (conn.heartbeatTimer) clearInterval(conn.heartbeatTimer);
+    conn.lastPongAt = Date.now();
+    conn.heartbeatTimer = setInterval(() => {
+      if (this.manager?.id !== conn.id) {
+        if (conn.heartbeatTimer) clearInterval(conn.heartbeatTimer);
+        conn.heartbeatTimer = null;
+        return;
+      }
+      const now = Date.now();
+      if (conn.lastPingSentAt !== null && now - conn.lastPongAt > this.pongTimeoutMs) {
+        const sock = conn.socket;
+        this.onManagerSocketClose(conn.id);
+        try {
+          sock.close(4008, "manager pong timeout");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      conn.lastPingSeq += 1;
+      conn.lastPingSentAt = now;
+      this.sendToManager({ type: "hub.ping", seq: conn.lastPingSeq, ts: now });
+    }, this.heartbeatIntervalMs);
+    conn.heartbeatTimer.unref?.();
+  }
+
   private onManagerSocketClose(connId: string): void {
     const pending = this.pendingManagers.get(connId);
     if (pending) {
@@ -1075,6 +1127,10 @@ export class HubServer {
       this.pendingManagers.delete(connId);
     }
     if (this.manager?.id === connId) {
+      if (this.manager.heartbeatTimer) {
+        clearInterval(this.manager.heartbeatTimer);
+        this.manager.heartbeatTimer = null;
+      }
       this.manager = null;
       // Fail pending in-flight HTTP requests & SSE streams immediately so callers can retry.
       for (const [reqId, p] of this.pendingHttp) {

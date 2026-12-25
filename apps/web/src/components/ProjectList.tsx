@@ -117,10 +117,14 @@ export function ProjectList() {
                   value={project.defaultBranch === null ? "—" : project.defaultBranch}
                 />
                 <ProjectFact label={t("Attached agents")} value={String(attached.length)} />
-                <ProjectFact
-                  label={t("Created")}
-                  value={new Date(project.createdAt).toLocaleDateString()}
-                />
+                {project.nodeId && project.nodeId !== "local" ? (
+                  <ProjectFact label={t("Machine")} value={project.nodeId} />
+                ) : (
+                  <ProjectFact
+                    label={t("Created")}
+                    value={new Date(project.createdAt).toLocaleDateString()}
+                  />
+                )}
               </dl>
               <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" onClick={() => setSelectedId(project.projectId)}>

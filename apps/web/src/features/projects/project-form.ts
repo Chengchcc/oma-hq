@@ -39,6 +39,8 @@ export function useProjectForm(project: ProjectRow | null): ProjectFormControlle
             repoUrl: values.repoUrl === "" ? null : values.repoUrl,
             defaultBranch: values.defaultBranch === "" ? null : values.defaultBranch,
             deliveryMode: values.deliveryMode,
+            nodeId: values.nodeId || "local",
+            localPath: values.localPath === "" ? null : values.localPath,
           },
         });
       } else {
@@ -47,12 +49,16 @@ export function useProjectForm(project: ProjectRow | null): ProjectFormControlle
           repoUrl?: string;
           defaultBranch?: string;
           deliveryMode?: "branch" | "trunk";
+          nodeId?: string;
+          localPath?: string;
         } = {
           name: values.name,
           deliveryMode: values.deliveryMode,
+          nodeId: values.nodeId || "local",
         };
         if (values.repoUrl !== "") body.repoUrl = values.repoUrl;
         if (values.defaultBranch !== "") body.defaultBranch = values.defaultBranch;
+        if (values.localPath !== "") body.localPath = values.localPath;
         await createMutation.mutateAsync(body);
       }
       return null;

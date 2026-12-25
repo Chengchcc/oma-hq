@@ -135,7 +135,7 @@ export function TerminalPane({
       if (disposed) return;
       setConn("connecting");
       try {
-        const { ticket, wsBase } = await api.codingWsTicket();
+        const { ticket, wsBase } = await api.codingWsTicket(terminal.terminalId);
         if (disposed) return;
         ws = new WebSocket(
           `${wsBase}/ws/coding/${terminal.terminalId}?ticket=${encodeURIComponent(ticket)}`,

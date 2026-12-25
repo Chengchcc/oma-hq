@@ -39,4 +39,12 @@ export const nodesZh: Record<string, string> = {
   "No live metrics yet": "暂无实时指标",
   Revoked: "已吊销",
   "Useful node commands": "常用节点命令",
+  "Local path": "本机目录路径",
+  "Execution node that owns this project's checkout and git worktrees.":
+    "持有此项目代码库与 Git Worktree 的执行机器。",
+  "Optional existing checkout path inside the selected machine's allowed roots.":
+    "可选：所选机器允许目录白名单内的已有仓库路径。",
+  "Auto (project / member default)": "自动（按项目或成员默认机器）",
+  "Optional override pinning agent steps in this run to one machine.":
+    "可选：将本次运行的 Agent 步骤固定到指定机器执行。",
 };

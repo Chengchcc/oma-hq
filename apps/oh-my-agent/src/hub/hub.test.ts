@@ -479,4 +479,36 @@ describe("HubServer (ADR 0090 standalone Zero-DB relay)", () => {
       hub.stop();
     }
   });
+
+  test("ADR 0090 D5: closes half-open /ws/manager connection on hub.ping/mgr.pong timeout", async () => {
+    const mgrKey = generateEd25519KeyPair("mgr-hb");
+    const hub = new HubServer({
+      hubId: "hub-mgr-hb",
+      port: 0,
+      managerPubKeys: [{ kid: mgrKey.kid, pubKey: mgrKey.pubKey }],
+      heartbeatIntervalMs: 40,
+      pongTimeoutMs: 90,
+    });
+    hub.start();
+    try {
+      const closed = Promise.withResolvers<number>();
+      // Manager ignores hub.ping (does NOT reply mgr.pong) -> Hub closes it with 4008.
+      const mgr = connectFakeManager(hub.wsUrl, mgrKey);
+      mgr.ws.onclose = (ev) => closed.resolve(ev.code);
+      const ack = await mgr.ready;
+      expect(ack.accepted).toBe(true);
+      expect(hub.isManagerConnected()).toBe(true);
+
+      const code = await Promise.race([
+        closed.promise,
+        new Promise<number>((_, rej) =>
+          setTimeout(() => rej(new Error("expected pong timeout")), 2000),
+        ),
+      ]);
+      expect(code).toBe(4008);
+      expect(hub.isManagerConnected()).toBe(false);
+    } finally {
+      hub.stop();
+    }
+  });
 });

@@ -14,7 +14,15 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { artifactsQuery } from "@/features/artifacts/queries";
+import { nodesQuery } from "@/features/nodes/queries";
 import { inputKindOf, runInput } from "@/features/workflow/draft";
 import type { RunBlock } from "@/features/workflow/list-facts";
 import { definitionOf } from "@/features/workflow/proposal-draft";
@@ -56,7 +64,9 @@ export function RunWorkflowDialog({
   onStarted,
 }: RunWorkflowDialogProps) {
   const definitionQuery = useQuery({ ...workflowDefinitionQuery(workflowId), enabled: open });
+  const nodesListQuery = useQuery({ ...nodesQuery(), enabled: open });
   const [values, setValues] = useState<Record<string, string>>({});
+  const [nodeId, setNodeId] = useState<string>("__auto__");
   const [phase, setPhase] = useState<"idle" | "starting">("idle");
   const definition =
     definitionQuery.data === undefined ? null : definitionOf(definitionQuery.data.definition);
@@ -64,11 +74,19 @@ export function RunWorkflowDialog({
   const needsArtifacts = params.some((param) => inputKindOf(param.type) === "artifact");
   const artifactsList = useQuery({ ...artifactsQuery(), enabled: open && needsArtifacts });
   const artifactUrls = (artifactsList.data?.artifacts ?? []).map((artifact) => artifact.url);
+  const nodes = nodesListQuery.data?.nodes ?? [];
+  const selectedNodeLabel = (() => {
+    if (nodeId === "__auto__") return t("Auto (project / member default)");
+    if (nodeId === "local") return t("Local Hub (this host)");
+    const matched = nodes.find((n) => n.nodeId === nodeId);
+    return matched ? `${matched.name} (${matched.status})` : nodeId;
+  })();
 
   // Every opening starts with empty fields: a run's inputs are not a draft that carries over.
   useEffect(() => {
     if (open) {
       setValues({});
+      setNodeId("__auto__");
     }
   }, [open]);
 
@@ -89,6 +107,7 @@ export function RunWorkflowDialog({
         workflowRef: { path: `${workflowId}.workflow.json` },
         input: sent.input,
         artifacts: sent.artifacts,
+        ...(nodeId !== "__auto__" ? { nodeId } : {}),
       });
       toast.success(t("Execution started"));
       onClose();
@@ -161,6 +180,31 @@ export function RunWorkflowDialog({
                 ))}
               </datalist>
             )}
+            <div className="flex flex-col gap-1 border-t border-(--hairline) pt-3">
+              <Label className="text-xs text-(--mute)">{t("Execution machine")}</Label>
+              <Select
+                value={nodeId}
+                onValueChange={(value: string | null) => setNodeId(value ?? "__auto__")}
+              >
+                <SelectTrigger className="w-full" aria-label={t("Execution machine")}>
+                  <SelectValue render={() => selectedNodeLabel} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__auto__">{t("Auto (project / member default)")}</SelectItem>
+                  <SelectItem value="local">{t("Local Hub (this host)")}</SelectItem>
+                  {nodes
+                    .filter((n) => n.nodeId !== "local")
+                    .map((n) => (
+                      <SelectItem key={n.nodeId} value={n.nodeId}>
+                        {n.name} ({n.status})
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[10px] text-(--faint)">
+                {t("Optional override pinning agent steps in this run to one machine.")}
+              </p>
+            </div>
           </div>
         )}
         {blocked !== null && (
